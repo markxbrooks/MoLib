@@ -128,6 +128,10 @@ class Res3D(Structure3D):
         for atom in self.atoms.values():
             atom.color[:] = (r, g, b)
 
+    @property
+    def atom_count(self) -> int:
+        return len(self.atoms)
+
     def apply_atom_coloring_by_strategy(self, color_scheme: str) -> None:
         """
         apply_atom_coloring_by_strategy
