@@ -56,7 +56,7 @@ def expand_to_zone(
     n = hkl.shape[0]
     if n == 0:
         return (
-            np.zeros((0, 3), dtype=np.int32),
+            empty_vec3(),
             np.zeros((0,), dtype=np.int32),
         )
 
@@ -91,7 +91,7 @@ def expand_to_zone(
 
     if not out_hkl:
         return (
-            np.zeros((0, 3), dtype=np.int32),
+            empty_vec3(),
             np.zeros((0,), dtype=np.int32),
         )
     return np.concatenate(out_hkl, axis=0), np.concatenate(out_src, axis=0)
