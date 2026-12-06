@@ -8,7 +8,6 @@ import numpy as np
 from gemmi import Mtz
 
 from molib.xtal.map.crystal import CrystallographicInfo
-# from molib.xtal.map.helper import DensityMapData
 from molib.xtal.map.map_type import MapSource
 from decologr import Decologr as log
 
@@ -39,7 +38,7 @@ def load_density_map_with_columns(
 
         if result is not None:
             log.info(f"✅ Successfully loaded MTZ with {f_column}/{phi_column}")
-            return result
+            return result.volume, result.crystallographic_info
         else:
             log.error(
                 f"❌ Failed to load MTZ file with columns {f_column}/{phi_column}"
@@ -61,6 +60,9 @@ def load_density_map(
     map_type: MapSource = MapSource.CCP4_MAP
 ) -> "DensityMapData" | None:
     try:
+        # Lazy import: helper → volume → density would cycle at module load.
+        from molib.xtal.map.helper import DensityMapData
+
         mtz = gemmi.read_mtz_file(mtz_path)
 
         # Get available column labels

@@ -2,7 +2,16 @@ import numpy as np
 from molib.core.constants import MoLibConstant
 from molib.entities.molecule import STANDARD_POLYPEPTIDE_RESIDUES, Molecule3D
 from molib.entities.residue import Res3D
-from molib.entities.secondary_structure_type import SecondaryStructureType
+from molib.entities.secondary_structure_type import (
+    SecondaryStructureType,
+    normalize_ss,
+)
+
+# Parser defaults for "no SS records" — not TURN/BEND from DSSP.
+_DEFAULT_COIL_TYPES = {
+    SecondaryStructureType.COIL,
+    SecondaryStructureType.COIL2,
+}
 
 # Bit reserved for callers that build Molecule3D from PDB: OR into ``mol.init`` when
 # HELIX/SHEET (or mmCIF equivalent) supplied secondary structure.
@@ -65,14 +74,8 @@ def mol3d_protein_has_explicit_secondary_structure(mol: Molecule3D) -> bool:
         ss = getattr(res, "secstruc", None)
         if ss is None:
             continue
-        if isinstance(ss, SecondaryStructureType):
-            if ss != SecondaryStructureType.COIL:
-                return True
-            continue
-        if (
-            SecondaryStructureType.from_string(str(ss).strip())
-            != SecondaryStructureType.COIL
-        ):
+        # Treat space/"C" (and "-" → COIL) as default coil, not explicit SS.
+        if normalize_ss(ss) not in _DEFAULT_COIL_TYPES:
             return True
     return False
 

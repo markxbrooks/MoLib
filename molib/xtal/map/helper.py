@@ -1155,7 +1155,7 @@ def carve_density_with_gemmi(
         if progress_callback:
             progress_callback(10, 100, "Loading PDB structure...")
 
-        st = gemmi.read_structure(pdb_path)
+        st = gemmi.read_structure(os.fspath(pdb_path))
         st.remove_hydrogens()
         st.setup_entities()
 
@@ -1832,7 +1832,7 @@ def _calculate_optimal_expansion_bounds(
     """
     try:
         # Load PDB structure
-        pdb = gemmi.read_structure(pdb_path)
+        pdb = gemmi.read_structure(os.fspath(pdb_path))
 
         # Get all atomic coordinates
         atoms = _collect_atom_coordinates(pdb)
@@ -2122,7 +2122,7 @@ def carve_density_around_protein(
     if progress_callback is not None:
         progress_callback(10, 100, "Loading protein structure...")
 
-    structure = gemmi.read_structure(pdb_path)
+    structure = gemmi.read_structure(os.fspath(pdb_path))
 
     if progress_callback is not None:
         progress_callback(20, 100, "Extracting atomic coordinates...")
@@ -2179,7 +2179,7 @@ def load_density_map_with_extent(
         log.info(f"📁 PDB file: {pdb_path}")
 
         # Load structure
-        structure = gemmi.read_structure(pdb_path)
+        structure = gemmi.read_structure(os.fspath(pdb_path))
         log.info(f"✅ Loaded structure with {len(list(structure[0]))} chains")
 
         # Load MTZ file

@@ -374,7 +374,9 @@ def parse_pdb_atoms_to_mol3d(
                 chain_id=chain_id,
                 type=str(res_name),
                 coords=coords,
-                secstruc=sec_lookup.get(res_key, SSCode.COIL),
+                # Default to space coil (SSCode.OTHER), not "C" — so NoSS PDBs
+                # are not treated as having explicit secondary structure.
+                secstruc=sec_lookup.get(res_key, SSCode.OTHER),
                 parent=chain,
             )
 
