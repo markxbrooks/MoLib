@@ -14,3 +14,5 @@ class RibbonStyleConfig:
     use_ribbons_style: bool = True
     #: Append a Ribbons-style arrowhead at the C-terminus when geometry exposes ribbon edges.
     has_arrow: bool = False
+    #: Shift B-spline samples so the ribbon centre tracks Cα (``ForceGuideLinesPro``).
+    force_thru_ca: bool = True

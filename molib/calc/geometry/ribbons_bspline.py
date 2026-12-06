@@ -230,33 +230,27 @@ def calculate_guide_points(
     """
     Calculate B-spline guide points from CA coordinates (Ribbons-style).
 
-    This implements MakeProBSguides from Ribbons, which calculates guide points
-    based on peptide plane meshdata.
+    Ports ``MakeProBSguides`` from classic Ribbons: peptide-plane width
+    direction ``d`` with ``flip_check`` continuity when consecutive planes
+    oppose.
 
-    Args:
-        ca_coords: (N, 3) array of C-alpha coordinates
-        o_coords: (N, 3) array of O (oxygen) coordinates, optional
-        cb_coords: (N, 3) array of CB (C-beta) coordinates, optional
-        ss_types: (N,) array of secondary structure types ('H', 'S', 'T', etc.), optional
-        width: Ribbon width factor
-
-    Returns:
-        Tuple of (p_points, q_points) where each is (M, 3) array of guide points.
-        p_points are centerline points, q_points are perpendicular points.
+    :param ca_coords: ``(N, 3)`` C-alpha coordinates
+    :param o_coords: ``(N, 3)`` carbonyl O coordinates, optional
+    :param cb_coords: Unused (kept for API compatibility)
+    :param ss_types: ``(N,)`` secondary-structure codes, optional
+    :param width: Ribbon width scale factor
+    :return: ``(p_points, q_points)`` guide arrays including head/tail pads
     """
+    del cb_coords  # reserved for sidedness / ForceGuideLines extensions
     n_res = len(ca_coords)
     if n_res < 2:
         raise ValueError("Need at least 2 residues for guide point calculation")
 
-    # If O/CB not provided, estimate from CA positions
     if o_coords is None:
-        # Estimate O position: typically ~2.4A from CA, roughly perpendicular to CA-CA vector
         o_coords = np.zeros_like(ca_coords)
         for i in range(n_res):
             if i < n_res - 1:
-                ca_ca = ca_coords[i + 1] - ca_coords[i]
-                ca_ca = normalize(ca_ca)
-                # O is roughly perpendicular to CA-CA, offset by ~2.4A
+                ca_ca = normalize(ca_coords[i + 1] - ca_coords[i])
                 perp = np.array([-ca_ca[1], ca_ca[0], 0.0])
                 if np.linalg.norm(perp) < 1e-6:
                     perp = np.array([0.0, -ca_ca[2], ca_ca[1]])
@@ -265,139 +259,92 @@ def calculate_guide_points(
             else:
                 o_coords[i] = o_coords[i - 1] + (ca_coords[i] - ca_coords[i - 1])
 
-    # Initialize guide points (add 2 extra at each end for B-spline)
-    n_guides = n_res + 4  # n_res + 2 head + 2 tail
+    n_guides = n_res + 4
     p_points = np.zeros((n_guides, 3), dtype=np.float32)
     q_points = np.zeros((n_guides, 3), dtype=np.float32)
 
-    # Head points (dummy points for B-spline)
     p_points[0] = ca_coords[0] - 0.01
     q_points[0] = ca_coords[0] + 0.01
     p_points[1] = ca_coords[0] - 0.02
     q_points[1] = ca_coords[0] + 0.02
 
-    # Calculate guide points for each peptide plane
-    up = True  # Track which side of the plane we're on
+    up = True
     dprev = None
+    flip_check = True
 
     for k in range(1, n_res - 1):
-        # Form peptide plane vectors (similar to MakeProBSguides)
         ca_curr = ca_coords[k]
         ca_next = ca_coords[k + 1]
         o_curr = o_coords[k]
 
-        a = ca_next - ca_curr  # CA-CA vector
-        b = o_curr - ca_curr  # CA-O vector
-        p = ca_curr + 0.5 * a  # Midpoint
+        a = ca_next - ca_curr
+        b = o_curr - ca_curr
+        p = ca_curr + 0.5 * a
 
-        # Calculate plane normal and parallel vector
-        c = cross(a, b)  # Normal to peptide plane
-        c = normalize(c)
-        d = cross(c, a)  # Parallel to plane, perpendicular to CA-CA
-        d = normalize(d)
-        axis = normalize(ca_coords[k + 1] - ca_coords[k - 1])
-        radial = normalize(cross(axis, a))
-        if dprev is not None:
-            if dot(radial, dprev) < 0.0:
-                radial = -radial
-                dprev = radial.copy()
+        c = normalize(cross(a, b))
+        d = normalize(cross(c, a))
 
-        # Get width based on secondary structure (Ribbons style)
         if ss_types is not None and k < len(ss_types) and k + 1 < len(ss_types):
             ribbon_width = get_width(ss_types[k], ss_types[k + 1]) * width
-            if ss_types is not None and is_helix(
-                ss_types[k],
-                ss_types[k] if k + 1 >= len(ss_types) else ss_types[k + 1],
-            ):
-                helix_scale = 5.2  # try 1.3–2.0
-                ribbon_width *= helix_scale
+            if is_helix(ss_types[k], ss_types[k + 1]):
+                ribbon_width *= 5.2
         else:
             ribbon_width = width
 
-        # Apply helix shift (Ribbons enhancement)
         if ss_types is not None and k < len(ss_types):
-            if is_helix(
-                ss_types[k], ss_types[k] if k + 1 >= len(ss_types) else ss_types[k + 1]
-            ):
-                shift = get_shift(ss_types[k])
-                p = p + c * shift  # Shift along plane normal
+            ss_next = ss_types[k + 1] if k + 1 < len(ss_types) else ss_types[k]
+            if is_helix(ss_types[k], ss_next):
+                p = p + c * get_shift(ss_types[k])
 
-        # Check if we need to flip sides (when planes cross)
-        # Ribbons uses: fact = (k==1) ? 1 : dot(d, dprev)
-        if k == 1:
-            fact = 1.0
-            """elif dprev is not None:
-                fact = dot(d, dprev)
-                if fact < 0.0:
-                    up = not up"""
+        # MakeProBSguides flip_check: fact = (k==1) ? 1 : dot(d, dprev)
+        if k == 1 or dprev is None:
+            plane_fact = 1.0
         else:
-            fact = 1.0
+            plane_fact = float(dot(d, dprev))
+            if flip_check and plane_fact < 0.0:
+                up = not up
 
-        # Generate control line (p and q points)
-        fact = 0.5
-        if up:
-            fact = -fact
-
-        guide_idx = k + 1  # +1 for head point
-        """p_points[guide_idx] = p + fact * ribbon_width * d
-        q_points[guide_idx] = p - fact * ribbon_width * d"""
-
-        p_points[guide_idx] = p + fact * ribbon_width * radial
-        q_points[guide_idx] = p - fact * ribbon_width * radial
-
+        side = -0.5 if up else 0.5
+        guide_idx = k + 1
+        p_points[guide_idx] = p + side * ribbon_width * d
+        q_points[guide_idx] = p - side * ribbon_width * d
         dprev = d.copy()
 
-    # Tail points (dummy points for B-spline). We have n_guides = n_res+4, so indices
-    # 0..n_res+3. The loop above fills 2..n_res-1. We must set n_res and n_res+1 as well
-    # as n_res+2 and n_res+3; otherwise n_res and n_res+1 stay (0,0,0) and the B-spline
-    # draws a segment to the origin before the C-terminal.
     p_points[n_guides - 2] = ca_coords[-1] - 0.01
     q_points[n_guides - 2] = ca_coords[-1] + 0.01
     p_points[n_guides - 1] = ca_coords[-1] - 0.02
     q_points[n_guides - 1] = ca_coords[-1] + 0.02
-    # Fill the two tail slots that were left at (0,0,0): extrapolate from last real guides
+
     if n_res >= 2:
-        # dp = p_points[n_res - 1] - p_points[n_res - 2]
-        dp = 0  # Extrapolation isn't working
-        # dq = q_points[n_res - 1] - q_points[n_res - 2]
-        dq = 0  # Extrapolation isn't working
-        p_points[n_res] = p_points[n_res - 1] + dp
-        q_points[n_res] = q_points[n_res - 1] + dq
-        p_points[n_res + 1] = p_points[n_res] + dp
-        q_points[n_res + 1] = q_points[n_res] + dq
+        last_filled = n_res - 1
+        if last_filled >= 2:
+            dp = p_points[last_filled] - p_points[last_filled - 1]
+            dq = q_points[last_filled] - q_points[last_filled - 1]
+            for gi in range(last_filled + 1, n_guides - 2):
+                p_points[gi] = p_points[gi - 1] + dp
+                q_points[gi] = q_points[gi - 1] + dq
 
-    # Extend end points in a straight line (similar to Ribbons)
-    # Use no extra extension at the N-terminus to avoid visible overshoot,
-    # but keep the original extension behavior at the C-terminus.
-    fact = 0.0
-    head_fact = 0.0  # disable additional extrapolation before the first residue
-
-    # First 2 fake planes (N-terminus)
+    # Extend end pads (MakeProBSguides re-hack, fact = 3.8)
+    end_fact = 3.8
     if n_guides >= 4:
-        c = 0.5 * (p_points[0] + q_points[0])
-        a = 0.5 * (p_points[2] + q_points[2])
-        b = 0.5 * (p_points[3] + q_points[3])
-        dprev = normalize(c - a) * head_fact
-        p_points[0] += 1.5 * dprev
-        q_points[0] += 1.5 * dprev
-        p_points[1] += 0.5 * dprev
-        q_points[1] += 0.5 * dprev
+        c_pt = 0.5 * (p_points[0] + q_points[0])
+        a_pt = 0.5 * (p_points[2] + q_points[2])
+        d_ext = normalize(c_pt - a_pt) * end_fact
+        p_points[0] += 1.5 * d_ext
+        q_points[0] += 1.5 * d_ext
+        p_points[1] += 0.5 * d_ext
+        q_points[1] += 0.5 * d_ext
 
-    # Last 2 fake planes (C-terminus)
-    # Keep C-tail extrapolation softer than the original Ribbons-style values
-    # to avoid a visibly wide/fat terminal cap when extension is enabled.
-    """if n_guides >= 4:
-        c = 0.5 * (p_points[-1] + q_points[-1])
-        a = 0.5 * (p_points[-2] + q_points[-2])
-        b = 0.5 * (p_points[-3] + q_points[-3])
-        tail_fact = 0.5 * fact
-        dprev = normalize(c - a) * tail_fact
-        p_points[-1] += 0.75 * dprev
-        q_points[-1] += 0.75 * dprev
-        p_points[-2] += 0.25 * dprev
-        q_points[-2] += 0.25 * dprev"""
+        c_pt = 0.5 * (p_points[-1] + q_points[-1])
+        a_pt = 0.5 * (p_points[-3] + q_points[-3])
+        d_ext = normalize(c_pt - a_pt) * end_fact
+        p_points[-1] += 1.5 * d_ext
+        q_points[-1] += 1.5 * d_ext
+        p_points[-2] += 0.5 * d_ext
+        q_points[-2] += 0.5 * d_ext
 
     return p_points, q_points
+
 
 
 def evaluate_bspline_segment(
@@ -529,18 +476,16 @@ def calculate_frenet_frame_from_edges(
     left_edge: np.ndarray, centerline: np.ndarray, right_edge: np.ndarray
 ) -> Tuple[ndarray, ndarray, ndarray, ndarray]:
     """
-    Calculate Frenet frame from ribbon edges (Ribbons' SetSpaceCurve approach).
+    Calculate Frenet frame from ribbon edges (classic ``SetSpaceCurve``).
 
-    This is more accurate than calculating from centerline alone, as it uses
-    the actual ribbon meshdata.
+    ``t`` from the centreline, ``b`` from ``right−left``, ``n = t×b``.
+    Orientation continuity comes from guide ``flip_check``; no centreline-only
+    parallel transport.
 
-    Args:
-        left_edge: (N, 3) array of left edge points
-        centerline: (N, 3) array of centerline points
-        right_edge: (N, 3) array of right edge points
-
-    Returns:
-        Tuple of (tangents, normals, binormals, widths), each (N, 3) except widths (N,)
+    :param left_edge: ``(N, 3)`` left edge samples
+    :param centerline: ``(N, 3)`` centreline samples
+    :param right_edge: ``(N, 3)`` right edge samples
+    :return: ``(tangents, normals, binormals, widths)``
     """
     n_points = len(centerline)
     tangents = np.zeros((n_points, 3), dtype=np.float32)
@@ -549,7 +494,6 @@ def calculate_frenet_frame_from_edges(
     widths = np.zeros(n_points, dtype=np.float32)
 
     for i in range(n_points):
-        # --- Tangent ---
         if i == 0:
             t = centerline[1] - centerline[0]
         elif i == n_points - 1:
@@ -557,58 +501,25 @@ def calculate_frenet_frame_from_edges(
         else:
             t = centerline[i + 1] - centerline[i - 1]
         t = normalize(t)
-        tangents[i] = t
 
-        # --- Edge / binormal ---
         edge_vec = right_edge[i] - left_edge[i]
-        width = np.linalg.norm(edge_vec)
+        width = float(np.linalg.norm(edge_vec))
         widths[i] = width
-
         if width < 1e-6:
-            edge_vec = binormals[i - 1] if i > 0 else np.array([0.0, 1.0, 0.0])
+            b = binormals[i - 1] if i > 0 else np.array([0.0, 1.0, 0.0], dtype=np.float32)
         else:
-            edge_vec /= width
+            b = edge_vec / width
 
-        if i > 0:
-            edge_vec = normalize(0.7 * edge_vec + 0.3 * binormals[i - 1])
-        b = edge_vec
-
-        # --- Normal ---
         n = cross(t, b)
-        if np.linalg.norm(n) < 1e-6:
-            n = normals[i - 1] if i > 0 else np.array([0.0, 0.0, 1.0])
+        n_norm = float(np.linalg.norm(n))
+        if n_norm < 1e-6:
+            n = normals[i - 1] if i > 0 else np.array([0.0, 0.0, 1.0], dtype=np.float32)
         else:
-            n = normalize(n)
+            n = n / n_norm
 
-        # --- Recompute binormal ---
-        b = normalize(cross(t, n))
-
-        # --- Parallel transport / minimal rotation correction ---
-        if i > 0:
-            v = np.cross(tangents[i - 1], t)
-            s = np.linalg.norm(v)
-            if s > 1e-6:
-                c = np.dot(tangents[i - 1], t)
-                vx = np.array(
-                    [[0, -v[2], v[1]], [v[2], 0, -v[0]], [-v[1], v[0], 0]],
-                    dtype=np.float32,
-                )
-                R = np.eye(3) + vx + vx @ vx * ((1 - c) / (s**2))
-                n = normalize(R @ normals[i - 1])
-                b = normalize(np.cross(t, n))
-
-        # --- Flip fix ---
-        if i > 0 and np.dot(n, normals[i - 1]) < 0:
-            n *= -1
-            b *= -1
-
+        tangents[i] = t
         normals[i] = n
-        binormals[i] = b
-
-    # --- Smoothing pass (single pass, OUTSIDE loop) ---
-    for i in range(1, n_points):
-        normals[i] = normalize(0.8 * normals[i] + 0.2 * normals[i - 1])
-        binormals[i] = normalize(0.8 * binormals[i] + 0.2 * binormals[i - 1])
+        binormals[i] = normalize(b)
 
     return tangents, normals, binormals, widths
 
@@ -763,6 +674,62 @@ class MeshResult:
     meta: RibbonMeta | None = None
 
 
+def force_guide_lines_through_ca(
+    ca_coords: np.ndarray,
+    centerline: np.ndarray,
+    p_spline: np.ndarray,
+    q_spline: np.ndarray,
+    *,
+    samples_per_segment: int = 4,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """
+    Shift B-spline samples so the ribbon centre tracks Cα (``ForceGuideLinesPro``).
+
+    For each residue, the offset from the nearest centreline sample to that CA
+    is blended along neighbouring samples with a sin-weighted falloff (classic
+    Ribbons ``fs`` schedule), then applied equally to the centreline and both
+    edge splines.
+
+    :param ca_coords: ``(N, 3)`` C-alpha positions
+    :param centerline: Evaluated ribbon centre spline
+    :param p_spline: Left edge spline
+    :param q_spline: Right edge spline
+    :param samples_per_segment: Samples used when evaluating the B-spline
+    :return: Corrected ``(centerline, p_spline, q_spline)``
+    """
+    n_samples = len(centerline)
+    if n_samples == 0 or len(ca_coords) == 0:
+        return centerline, p_spline, q_spline
+
+    offsets = np.zeros_like(centerline)
+    weights = np.zeros(n_samples, dtype=np.float32)
+    half = max(1, samples_per_segment)
+    # ForceGuideLinesPro: f = sin(30° + k·60°/(nsca-1)); weight = 1 - f
+    # Peak correction at the CA sample, tapering to the neighbours.
+    local_w = np.zeros(2 * half + 1, dtype=np.float32)
+    denom = max(1, half)
+    for k in range(half + 1):
+        f = float(np.sin(np.radians(30.0 + k * 60.0 / denom)))
+        local_w[half - k] = 1.0 - f
+        local_w[half + k] = 1.0 - f
+    local_w[half] = 1.0
+
+    for ca in ca_coords:
+        dists = np.linalg.norm(centerline - ca.reshape(1, 3), axis=1)
+        i = int(np.argmin(dists))
+        offset = ca.astype(np.float32) - centerline[i]
+        j0 = max(0, i - half)
+        j1 = min(n_samples, i + half + 1)
+        for j in range(j0, j1):
+            w = float(local_w[j - i + half])
+            offsets[j] += w * offset
+            weights[j] += w
+
+    mask = weights > 1e-8
+    offsets[mask] /= weights[mask, None]
+    return centerline + offsets, p_spline + offsets, q_spline + offsets
+
+
 def generate_ribbon_geometry_ribbons_style(
     ca_coords: np.ndarray,
     o_coords: Optional[np.ndarray] = None,
@@ -773,6 +740,7 @@ def generate_ribbon_geometry_ribbons_style(
     style: str = RibbonStyle.SQUARE,  # "flat", "circle", "square", "ellipse" - default to square for 3D blocks
     num_threads: int = 8,
     helix_radius_scale: float = 1.0,
+    force_thru_ca: bool = True,
 ) -> (
     tuple[
         ndarray,
@@ -822,13 +790,22 @@ def generate_ribbon_geometry_ribbons_style(
     p_spline = evaluate_bspline_chain(p_points, samples_per_segment)
     q_spline = evaluate_bspline_chain(q_points, samples_per_segment)
 
+    if force_thru_ca:
+        centerline, p_spline, q_spline = force_guide_lines_through_ca(
+            ca_coords,
+            centerline,
+            p_spline,
+            q_spline,
+            samples_per_segment=samples_per_segment,
+        )
+
     # Calculate Frenet frame from edges (Ribbons' SetSpaceCurve approach)
     # This is more accurate as it uses actual ribbon meshdata
     try:
         tangents, normals, binormals, widths = calculate_frenet_frame_from_edges(
             p_spline, centerline, q_spline
         )
-    except:
+    except Exception:
         # Fallback to centerline-only if edges don't match
         tangents, normals, binormals = calculate_frenet_frame(centerline)
         widths = np.ones(len(centerline), dtype=np.float32) * width
@@ -1127,7 +1104,12 @@ def build_ellipse_ribbon(ctx: RibbonBuilderGeometryContext) -> MeshResult:
 
 
 def build_square_ribbon(ctx: RibbonBuilderGeometryContext) -> MeshResult:
-    # --- PARAMETERS ---
+    """Extrude a square cross-section using edge-based Frenet frames.
+
+    Uses ``ctx.tangents`` / ``ctx.normals`` / ``ctx.binormals`` from
+    :func:`calculate_frenet_frame_from_edges` (classic ``SetSpaceCurve``),
+    matching :func:`build_ellipse_ribbon`.
+    """
     depth = ctx.width * 0.4
     centerline = ctx.centerline
     n = len(centerline)
@@ -1135,100 +1117,28 @@ def build_square_ribbon(ctx: RibbonBuilderGeometryContext) -> MeshResult:
     widths = ctx.widths
     width = ctx.width
 
-    # --- Tangents (stable, normalized) ---
-    tangents = compute_tangents(centerline).astype(np.float32)
-    tangents /= np.linalg.norm(tangents, axis=1, keepdims=True)
+    tangents = ctx.tangents
+    if tangents is None:
+        tangents = compute_tangents(centerline).astype(np.float32)
+        tangents /= np.linalg.norm(tangents, axis=1, keepdims=True).clip(min=1e-8)
 
-    # --- Allocate frames ---
-    normals = np.zeros((n, 3), dtype=np.float32)
-    binormals = np.zeros((n, 3), dtype=np.float32)
+    normals = np.asarray(ctx.normals, dtype=np.float32)
+    binormals = np.asarray(ctx.binormals, dtype=np.float32)
+    if len(normals) != n or len(binormals) != n:
+        raise ValueError("ctx.normals/binormals must match centerline length")
 
-    # --- Initial frame ---
-    up = np.array([0.0, 0.0, 1.0], dtype=np.float32)
-
-    t0 = tangents[0]
-    n0 = np.cross(t0, up)
-
-    if np.linalg.norm(n0) < 1e-6:
-        up = np.array([0.0, 1.0, 0.0], dtype=np.float32)
-        n0 = np.cross(t0, up)
-
-    n0 /= np.linalg.norm(n0)
-    b0 = np.cross(t0, n0)
-
-    normals[0] = n0
-    binormals[0] = b0
-
-    # --- Parallel transport frame propagation ---
-    for i in range(1, n):
-        v = centerline[i] - centerline[i - 1]
-        v /= np.linalg.norm(v)
-
-        axis = np.cross(tangents[i - 1], v)
-        axis_norm = np.linalg.norm(axis)
-
-        if axis_norm < 1e-8:
-            n_vec = normals[i - 1]
-        else:
-            axis /= axis_norm
-            angle = np.arccos(np.clip(np.dot(tangents[i - 1], v), -1.0, 1.0))
-            R = rotation_matrix(axis, angle)
-
-            n_vec = R @ normals[i - 1]
-
-        # enforce orthogonality
-        n_vec -= np.dot(n_vec, v) * v
-        n_vec /= np.linalg.norm(n_vec)
-
-        b = np.cross(v, n_vec)
-
-        normals[i] = n_vec
-        binormals[i] = b / np.linalg.norm(b)
-    """for i in range(1, n):
-        t_prev = tangents[i - 1]
-        t_curr = tangents[i]
-
-        v = np.cross(t_prev, t_curr)
-        s = np.linalg.norm(v)
-
-        if s < 1e-6:
-            n_vec = normals[i - 1]
-        else:
-            c = np.dot(t_prev, t_curr)
-
-            vx = np.array([
-                [0, -v[2], v[1]],
-                [v[2], 0, -v[0]],
-                [-v[1], v[0], 0],
-            ], dtype=np.float32)
-
-            R = np.eye(3, dtype=np.float32) + vx + vx @ vx * ((1 - c) / (s ** 2))
-
-            n_vec = R @ normals[i - 1]
-
-        n_vec /= np.linalg.norm(n_vec)
-        b = np.cross(t_curr, n_vec)
-
-        normals[i] = n_vec
-        binormals[i] = b / np.linalg.norm(b)"""
-
-    # --- Width safety ---
-    # Ensure widths shape is correct
     if widths is None or len(widths) != n:
         widths = np.full(n, width, dtype=np.float32)
 
-    # --- Corner coefficients (square cross-section) ---
     ca4 = np.array([-0.70710678, 0.70710678, 0.70710678, -0.70710678], dtype=np.float32)
     sa4 = np.array([0.70710678, 0.70710678, -0.70710678, -0.70710678], dtype=np.float32)
 
-    # --- Scales ---
     rmaj = 0.5 * widths[:, None]
     rmin = 0.5 * depth
 
     a = binormals * rmaj
     b_scaled = normals * rmin
 
-    # --- Build corners ---
     corners = (
         centerline[:, None, :]
         + sa4[None, :, None] * a[:, None, :]
@@ -1236,28 +1146,17 @@ def build_square_ribbon(ctx: RibbonBuilderGeometryContext) -> MeshResult:
     )
 
     vertices = corners.reshape(-1, 3)
-
-    # --- Tangent reuse (already stable) ---
     edge_along = tangents
-
-    # --- Edge vectors ---
     edge_across = np.roll(corners, -1, axis=1) - corners
-
-    # --- Normals (consistent with frame, not Frenet) ---
     normals_all = np.cross(edge_across, edge_along[:, None, :])
-
     norms = np.linalg.norm(normals_all, axis=2, keepdims=True)
     norms[norms < 1e-8] = 1.0
     normals_all /= norms
-
     vertex_normals = normals_all.reshape(-1, 3)
 
-    # --- Indices ---
     n_segments = n - 1
-
     base1 = np.arange(n_segments) * 4
     base2 = (np.arange(n_segments) + 1) * 4
-
     indices = (
         np.stack(
             [
@@ -1295,6 +1194,7 @@ def build_square_ribbon(ctx: RibbonBuilderGeometryContext) -> MeshResult:
     return MeshResult(
         vertices=vertices, normals=vertex_normals, indices=indices, widths=widths
     )
+
 
 
 def build_flat_ribbon(ctx: RibbonBuilderGeometryContext) -> MeshResult:
@@ -1456,6 +1356,7 @@ def generate_ribbon_geometry_ribbons_style_from_context(
         style=config.style,
         num_threads=8,
         helix_radius_scale=1.0,
+        force_thru_ca=config.force_thru_ca,
     )
 
 
@@ -1490,7 +1391,9 @@ def generate_resgeom_flat(
         arrow_base_width: Width at arrow base (if None, calculated from guide points)
         arrow_head_width: Width at arrow head (defaults to 0.0 for point)
         has_arrow: Whether to apply arrowhead tapering
-        force_thru_ca: Whether to force ribbon through CA atoms (not implemented yet)
+        force_thru_ca: Reserved; CA anchoring is applied in
+            :func:`generate_ribbon_geometry_ribbons_style` via
+            :func:`force_guide_lines_through_ca`
 
     Returns:
         Tuple of (vertices, normals, indices, colors) arrays
