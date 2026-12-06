@@ -18,7 +18,13 @@ from typing import Any, Optional, Protocol, Tuple
 import numpy as np
 from molib.calc.math.numpy_util import generate_colors_from_positions
 from molib.core.constants import MoLibConstant
-from molib.entities.secondary_structure_type import SecondaryStructureType
+from molib.entities.secondary_structure_type import (
+    HELIX_TYPES,
+    SecondaryStructureType,
+    _RIBBONS_SHEET_CODES,
+    _width_for,
+    normalize_ss,
+)
 from numpy import dtype, floating, ndarray
 from numpy._typing import _32Bit
 from picogl.gpu.buffers.geometry import GeometryData
@@ -123,55 +129,17 @@ def dot(a: np.ndarray, b: np.ndarray) -> float:
 
 def get_width(ss1: str, ss2: str) -> float:
     """
-    Get ribbon width based on secondary structure types (from Ribbons).
+    Ribbon width (Å) from secondary structure (classic Ribbons ``get_width``).
 
-    Ribbons averages the width of current and next residue.
+    Averages the current and next residue widths. Absolute defaults match
+    classic ``HelixWidth`` / ``SheetWidth`` / ``CoilWidth`` (2.25 / 2.50 / 0.60).
 
-    Args:
-        ss1: Current secondary structure type
-        ss2: Next secondary structure type
-
-    Returns:
-        Width factor (average of wa and wb)
+    :param ss1: Current secondary-structure code
+    :param ss2: Next secondary-structure code
+    :return: Averaged width in Angstroms
     """
-    # Get width for current residue
-    if (
-        not ss1
-        or ss1 == SecondaryStructureType.COIL
-        or ss1 == SecondaryStructureType.TURN
-        or ss1 == SecondaryStructureType.COIL2
-        or ss1 == SecondaryStructureType.COIL2.lower()
-    ):
-        wa = 0.5  # Coil/turn
-    elif (
-        ss1 == SecondaryStructureType.ALPHA_HELIX
-        or ss1 == SecondaryStructureType.HELIX_3_10_2
-        or ss1 == SecondaryStructureType.HELIX_3_10_3
-        or ss1 == SecondaryStructureType.ALPHA_HELIX.lower()
-    ):
-        wa = 0.6  # Helix
-    elif (
-        ss1 == SecondaryStructureType.BETA_STRAND
-        or ss1 == SecondaryStructureType.BEND
-        or ss1 == "A"
-        or ss1 == "E"
-        or ss1 == "B"
-    ):
-        wa = 0.8  # Sheet
-    else:
-        wa = 0.5
-
-    # Get width for next residue
-    if not ss2 or ss2 == " " or ss2 == "T" or ss2 == "C" or ss2 == "c":
-        wb = 0.5  # Coil/turn
-    elif ss2 == "H" or ss2 == "L" or ss2 == "3" or ss2 == "h":
-        wb = 0.6  # Helix
-    elif ss2 == "S" or ss2 == "A" or ss2 == "E" or ss2 == "B":
-        wb = 0.8  # Sheet
-    else:
-        wb = 0.5
-
-    # Return average (like Ribbons)
+    wa = _width_for(normalize_ss(ss1))
+    wb = _width_for(normalize_ss(ss2))
     return 0.5 * (wa + wb)
 
 
@@ -179,44 +147,24 @@ def get_shift(ss: str) -> float:
     """
     Get helix shift amount (from Ribbons).
 
-    Args:
-        ss: Secondary structure type
-
-    Returns:
-        Shift amount in Angstroms
+    :param ss: Secondary structure type
+    :return: Shift amount in Angstroms
     """
-    if (
-        ss == SecondaryStructureType.ALPHA_HELIX
-        or ss == SecondaryStructureType.HELIX_3_10
-        or ss == SecondaryStructureType.PI_HELIX
-    ):  # Helix types
+    if normalize_ss(ss) in HELIX_TYPES:
         return 0.3  # Shift towards helix center
     return 0.0
 
 
 def is_helix(ss1: str, ss2: str) -> bool:
     """Check if secondary structure is a helix."""
-    return (
-        ss1 == SecondaryStructureType.ALPHA_HELIX
-        or ss1 == SecondaryStructureType.HELIX_3_10
-        or ss1 == SecondaryStructureType.PI_HELIX
-    ) and (
-        ss2 == SecondaryStructureType.ALPHA_HELIX
-        or ss2 == SecondaryStructureType.HELIX_3_10
-        or ss2 == SecondaryStructureType.PI_HELIX
-    )
+    return normalize_ss(ss1) in HELIX_TYPES and normalize_ss(ss2) in HELIX_TYPES
 
 
 def is_sheet(ss1: str, ss2: str) -> bool:
     """Check if secondary structure is a sheet."""
     return (
-        ss1 == SecondaryStructureType.BEND
-        or ss1 == SecondaryStructureType.BETA_STRAND
-        or ss1 == SecondaryStructureType.BETA_BRIDGE
-    ) and (
-        ss2 == SecondaryStructureType.BEND
-        or ss2 == SecondaryStructureType.BETA_STRAND
-        or ss2 == SecondaryStructureType.BETA_BRIDGE
+        normalize_ss(ss1) in _RIBBONS_SHEET_CODES
+        and normalize_ss(ss2) in _RIBBONS_SHEET_CODES
     )
 
 
@@ -285,9 +233,9 @@ def calculate_guide_points(
         d = normalize(cross(c, a))
 
         if ss_types is not None and k < len(ss_types) and k + 1 < len(ss_types):
+            # get_width is absolute Å (classic Helix/Sheet/Coil); *width* is
+            # the user scale factor (default 1.0). No extra helix inflate.
             ribbon_width = get_width(ss_types[k], ss_types[k + 1]) * width
-            if is_helix(ss_types[k], ss_types[k + 1]):
-                ribbon_width *= 5.2
         else:
             ribbon_width = width
 
