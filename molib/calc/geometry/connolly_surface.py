@@ -207,7 +207,7 @@ class ConnollySurfaceResource:
     def _normalize_positions(positions) -> np.ndarray:
         arr = np.asarray(positions, dtype=np.float32)
         if arr.size == 0:
-            return np.empty((0, 3), dtype=np.float32)
+            return empty_vec3()
         return np.ascontiguousarray(arr.reshape(-1, 3), dtype=np.float32)
 
     @staticmethod
