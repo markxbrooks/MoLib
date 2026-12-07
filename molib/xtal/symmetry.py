@@ -27,6 +27,9 @@ class SymmetryMatesGenerator:
             8.0  # Å, distance for considering molecules "contacting"
         )
         self.max_mates = 50  # Maximum number of symmetry mates to generate
+        #: Provenance for the last successful :meth:`generate_contacting_symmetry_mates`
+        #: call — one dict per returned mate (no identity/original entry).
+        self.last_mate_provenance: List[Dict[str, Any]] = []
 
     def generate_contacting_symmetry_mates(
         self,
@@ -44,7 +47,12 @@ class SymmetryMatesGenerator:
 
         Returns:
             List of gemmi.Model objects representing symmetry mates
+
+        Side effect:
+            Updates :attr:`last_mate_provenance` with ``op_index`` / triplet /
+            float Seitz rows for each returned mate (same order).
         """
+        self.last_mate_provenance = []
         if contact_distance is not None:
             self.contact_distance = contact_distance
         if max_mates is not None:
@@ -75,20 +83,42 @@ class SymmetryMatesGenerator:
             log.info(f"Found {len(sym_ops)} symmetry operations")
 
             # Generate symmetry mates
-            contacting_mates = self._generate_contacting_mates(
+            contacting_mates, provenance = self._generate_contacting_mates(
                 original_model, cell, sym_ops
             )
+            self.last_mate_provenance = provenance
 
             log.info(f"✅ Generated {len(contacting_mates)} contacting symmetry mates")
             return contacting_mates
 
         except Exception as e:
             log.error(f"Error generating symmetry mates: {e}")
+            self.last_mate_provenance = []
             return []
+
+    @staticmethod
+    def _provenance_for_op(op_index: int, op: gemmi.Op) -> Dict[str, Any]:
+        """Build a serialisable provenance record for one space-group operation."""
+        try:
+            triplet = op.triplet()
+        except Exception:
+            triplet = str(op)
+        try:
+            seitz = op.float_seitz()
+            smtry = [list(row) for row in seitz[:3]]
+        except Exception:
+            smtry = None
+        return {
+            "op_index": int(op_index),
+            "op_string": str(op),
+            "smtry_triplet": triplet,
+            "smtry_matrix": smtry,
+            "is_identity": int(op_index) == 0,
+        }
 
     def _generate_contacting_mates(
         self, original_model: gemmi.Model, cell: gemmi.UnitCell, sym_ops: gemmi.GroupOps
-    ) -> List[gemmi.Model]:
+    ) -> Tuple[List[gemmi.Model], List[Dict[str, Any]]]:
         """
         Generate symmetry mates that contact the original model.
 
@@ -98,9 +128,10 @@ class SymmetryMatesGenerator:
             sym_ops: Symmetry operations
 
         Returns:
-            List of contacting symmetry mate models
+            ``(models, provenance)`` — provenance entries aligned with *models*
         """
-        contacting_mates = []
+        contacting_mates: List[gemmi.Model] = []
+        provenance: List[Dict[str, Any]] = []
 
         # Get bounding box of original model
         original_bounds = self._get_model_bounds(original_model)
@@ -125,7 +156,11 @@ class SymmetryMatesGenerator:
             # Check if this mate contacts the original
             if self._models_contact(original_model, mate_model, cell):
                 contacting_mates.append(mate_model)
-                log.info(f"✅ Mate {mate_id} contacts original model")
+                provenance.append(self._provenance_for_op(i, op))
+                log.info(
+                    f"✅ Mate {mate_id} contacts original model "
+                    f"(op_index={i}, {provenance[-1].get('smtry_triplet')})"
+                )
             else:
                 log.info(
                     f"❌ Mate {mate_id} does not contact original model (distance > {self.contact_distance} Å)"
@@ -135,7 +170,7 @@ class SymmetryMatesGenerator:
 
             mate_id += 1
 
-        return contacting_mates
+        return contacting_mates, provenance
 
     def _apply_symmetry_operation(
         self, model: gemmi.Model, cell: gemmi.UnitCell, op: gemmi.Op, mate_id: int
@@ -456,6 +491,7 @@ def generate_symmetry_mates_from_pdb(
         symmetry_mates = generator.generate_contacting_symmetry_mates(
             structure, contact_distance, max_mates
         )
+        symmetry_info["mate_provenance"] = list(generator.last_mate_provenance)
 
         log.info(f"✅ Generated {len(symmetry_mates)} symmetry mates")
 
@@ -509,6 +545,7 @@ def generate_symmetry_mates_from_mtz(
         symmetry_mates = generator.generate_contacting_symmetry_mates(
             structure, contact_distance, max_mates
         )
+        symmetry_info["mate_provenance"] = list(generator.last_mate_provenance)
 
         log.info(f"✅ Generated {len(symmetry_mates)} symmetry mates using MTZ data")
 

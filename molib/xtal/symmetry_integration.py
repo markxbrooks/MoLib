@@ -18,7 +18,7 @@ def load_structure_with_symmetry_mates(
     contact_distance: float = 8.0,
     max_mates: int = 50,
     include_original: bool = True,
-) -> Tuple[List[gemmi.Model], Dict[str, Any]]:
+) -> Tuple[List[Tuple[str, gemmi.Model]], Dict[str, Any]]:
     """
     Load a structure and generate its contacting symmetry mates.
 
@@ -32,7 +32,7 @@ def load_structure_with_symmetry_mates(
         include_original: Whether to include the original asymmetric unit
 
     Returns:
-        Tuple of (all_models, symmetry_info)
+        Tuple of (named models as ``(name, gemmi.Model)`` pairs, symmetry_info)
     """
     try:
         # Determine if we have a file path or pandas_pdb object
@@ -82,16 +82,47 @@ def load_structure_with_symmetry_mates(
 
         # Prepare all models for visualization
         all_models = []
+        named_provenance: List[Dict[str, Any]] = []
+        raw_provenance = list(symmetry_info.get("mate_provenance") or [])
 
         if include_original:
             # Add original asymmetric unit
             all_models.append(("original", original_model))
+            named_provenance.append(
+                {
+                    "logical_name": "original",
+                    "op_index": 0,
+                    "op_string": "x,y,z",
+                    "smtry_triplet": "x,y,z",
+                    "smtry_matrix": [
+                        [1.0, 0.0, 0.0, 0.0],
+                        [0.0, 1.0, 0.0, 0.0],
+                        [0.0, 0.0, 1.0, 0.0],
+                    ],
+                    "is_identity": True,
+                }
+            )
             log.info("✅ Added original asymmetric unit")
 
         # Add symmetry mates
         for i, mate in enumerate(symmetry_mates):
-            all_models.append((f"symmetry_mate_{i+1}", mate))
+            logical_name = f"symmetry_mate_{i+1}"
+            all_models.append((logical_name, mate))
+            entry: Dict[str, Any] = {
+                "logical_name": logical_name,
+                "op_index": None,
+                "op_string": None,
+                "smtry_triplet": None,
+                "smtry_matrix": None,
+                "is_identity": False,
+            }
+            if i < len(raw_provenance) and isinstance(raw_provenance[i], dict):
+                entry.update(raw_provenance[i])
+                entry["logical_name"] = logical_name
+                entry["is_identity"] = False
+            named_provenance.append(entry)
 
+        symmetry_info["mate_provenance"] = named_provenance
         log.info(f"✅ Prepared {len(all_models)} models for visualization")
 
         return all_models, symmetry_info
@@ -202,67 +233,180 @@ def apply_symmetry_mates_coloring(
         return [(name, model, "default") for name, model in models]
 
 
+def _copy_model(model: gemmi.Model, model_name: str) -> gemmi.Model:
+    """Deep-copy *model* into a new :class:`gemmi.Model` named *model_name*."""
+    new_model = gemmi.Model(model_name)
+    for chain in model:
+        new_chain = gemmi.Chain(chain.name)
+        for residue in chain:
+            new_res = gemmi.Residue()
+            new_res.name = residue.name
+            new_res.seqid = residue.seqid
+            new_res.subchain = residue.subchain
+            new_res.flag = residue.flag
+            for atom in residue:
+                new_atom = gemmi.Atom()
+                new_atom.name = atom.name
+                new_atom.element = atom.element
+                new_atom.altloc = atom.altloc
+                new_atom.charge = atom.charge
+                new_atom.occ = atom.occ
+                new_atom.b_iso = atom.b_iso
+                new_atom.aniso = atom.aniso
+                new_atom.pos = atom.pos
+                new_res.add_atom(new_atom)
+            new_chain.add_residue(new_res)
+        new_model.add_chain(new_chain)
+    return new_model
+
+
+def _format_smtry_remarks(serial: int, matrix: list) -> List[str]:
+    """Format fractional 3×4 Seitz rows as PDB REMARK 290 SMTRY lines."""
+    lines: List[str] = []
+    for row_index, row in enumerate(matrix[:3], start=1):
+        r0, r1, r2, t = (float(row[0]), float(row[1]), float(row[2]), float(row[3]))
+        lines.append(
+            f"REMARK 290   SMTRY{row_index}  {serial:3d}"
+            f"{r0:10.6f}{r1:10.6f}{r2:10.6f}{t:15.5f}"
+        )
+    return lines
+
+
+def _apply_symmetry_info(
+    structure: gemmi.Structure,
+    models: List[Tuple[str, gemmi.Model]],
+    symmetry_info: Dict[str, Any] | None,
+) -> None:
+    """Attach unit cell, space group, REMARK 99 labels, and SMTRY provenance."""
+    if not symmetry_info:
+        structure.raw_remarks = [
+            "REMARK  99 ELMO SYMMETRY MATES EXPORT",
+            *[
+                f"REMARK  99 MODEL {i} {name}"
+                for i, (name, _) in enumerate(models, start=1)
+            ],
+        ]
+        return
+
+    unit_cell = symmetry_info.get("unit_cell") or {}
+    try:
+        structure.cell = gemmi.UnitCell(
+            float(unit_cell["a"]),
+            float(unit_cell["b"]),
+            float(unit_cell["c"]),
+            float(unit_cell["alpha"]),
+            float(unit_cell["beta"]),
+            float(unit_cell["gamma"]),
+        )
+    except (KeyError, TypeError, ValueError):
+        pass
+
+    space_group = symmetry_info.get("space_group")
+    if space_group:
+        structure.spacegroup_hm = str(space_group)
+
+    remarks = ["REMARK  99 ELMO SYMMETRY MATES EXPORT"]
+    if space_group:
+        remarks.append(f"REMARK  99 SPACE GROUP {space_group}")
+
+    provenance = list(symmetry_info.get("mate_provenance") or [])
+    by_name = {
+        str(entry.get("logical_name")): entry
+        for entry in provenance
+        if isinstance(entry, dict) and entry.get("logical_name")
+    }
+
+    remarks.append("REMARK 290 CRYSTALLOGRAPHIC SYMMETRY (FRACTIONAL SMTRY)")
+    for i, (name, _) in enumerate(models, start=1):
+        entry = by_name.get(name)
+        if entry is None and i - 1 < len(provenance) and isinstance(
+            provenance[i - 1], dict
+        ):
+            entry = provenance[i - 1]
+        if entry:
+            op_index = entry.get("op_index")
+            triplet = entry.get("smtry_triplet") or entry.get("op_string") or ""
+            remarks.append(
+                f"REMARK  99 MODEL {i} {name} OP_INDEX {op_index} OP {triplet}"
+            )
+            matrix = entry.get("smtry_matrix")
+            if matrix:
+                remarks.extend(_format_smtry_remarks(i, matrix))
+        else:
+            remarks.append(f"REMARK  99 MODEL {i} {name}")
+
+    structure.raw_remarks = remarks
+
+
+def build_symmetry_mates_structure(
+    models: List[Tuple[str, gemmi.Model]],
+    symmetry_info: Dict[str, Any] | None = None,
+) -> gemmi.Structure:
+    """
+    Merge named models into one multi-model :class:`gemmi.Structure`.
+
+    When *symmetry_info* provides ``unit_cell`` / ``space_group``, those are
+    written onto the structure. REMARK 99 lines record logical model names
+    (``original``, ``symmetry_mate_N``, …).
+
+    :param models: ``(logical_name, gemmi.Model)`` pairs
+    :param symmetry_info: Optional dict from symmetry generation
+    :return: Structure ready for PDB or mmCIF write
+    """
+    structure = gemmi.Structure()
+    structure.name = "symmetry_mates"
+    for i, (name, model) in enumerate(models, start=1):
+        structure.add_model(_copy_model(model, str(i)))
+    _apply_symmetry_info(structure, models, symmetry_info)
+    return structure
+
+
 def export_symmetry_mates_to_pdb(
-    models: List[Tuple[str, gemmi.Model]], output_path: str
+    models: List[Tuple[str, gemmi.Model]],
+    output_path: str,
+    symmetry_info: Dict[str, Any] | None = None,
 ) -> bool:
     """
     Export all models (original + symmetry mates) to a single PDB file.
 
-    Args:
-        models: List of (name, model) tuples
-        output_path: Output PDB file path
-
-    Returns:
-        True if successful, False otherwise
+    :param models: List of (name, model) tuples
+    :param output_path: Output PDB file path
+    :param symmetry_info: Optional unit cell / space group / provenance
+    :return: True if successful, False otherwise
     """
     try:
         log.info(f"💾 Exporting {len(models)} models to: {output_path}")
-
-        # Create a new structure
-        structure = gemmi.Structure()
-
-        # Add all models
-        for i, (name, model) in enumerate(models):
-            # Create a copy of the model
-            new_model = gemmi.Model(i)
-
-            # Copy chains from the model
-            for chain in model:
-                new_chain = gemmi.Chain(chain.name)
-
-                for residue in chain:
-                    new_res = gemmi.Residue()
-                    new_res.name = residue.name
-                    new_res.seqid = residue.seqid
-                    new_res.subchain = residue.subchain
-                    new_res.flag = residue.flag
-
-                    for atom in residue:
-                        new_atom = gemmi.Atom()
-                        new_atom.name = atom.name
-                        new_atom.element = atom.element
-                        new_atom.altloc = atom.altloc
-                        new_atom.charge = atom.charge
-                        new_atom.occ = atom.occ
-                        new_atom.b_iso = atom.b_iso
-                        new_atom.aniso = atom.aniso
-                        new_atom.pos = atom.pos
-
-                        new_res.add_atom(new_atom)
-
-                    new_chain.add_residue(new_res)
-                new_model.add_chain(new_chain)
-
-            structure.add_model(new_model)
-
-        # Write to PDB file
+        structure = build_symmetry_mates_structure(models, symmetry_info)
         structure.write_pdb(output_path)
-
         log.info(f"✅ Successfully exported to: {output_path}")
         return True
-
     except Exception as e:
         log.error(f"Error exporting symmetry mates: {e}")
+        return False
+
+
+def export_symmetry_mates_to_mmcif(
+    models: List[Tuple[str, gemmi.Model]],
+    output_path: str,
+    symmetry_info: Dict[str, Any] | None = None,
+) -> bool:
+    """
+    Export all models (original + symmetry mates) to an mmCIF file.
+
+    :param models: List of (name, model) tuples
+    :param output_path: Output ``.cif`` / ``.mmcif`` path
+    :param symmetry_info: Optional unit cell / space group / provenance
+    :return: True if successful, False otherwise
+    """
+    try:
+        log.info(f"💾 Exporting {len(models)} models to mmCIF: {output_path}")
+        structure = build_symmetry_mates_structure(models, symmetry_info)
+        document = structure.make_mmcif_document()
+        document.write_file(output_path)
+        log.info(f"✅ Successfully exported mmCIF to: {output_path}")
+        return True
+    except Exception as e:
+        log.error(f"Error exporting symmetry mates to mmCIF: {e}")
         return False
 
 
