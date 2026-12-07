@@ -492,6 +492,9 @@ def generate_symmetry_mates_from_pdb(
             structure, contact_distance, max_mates
         )
         symmetry_info["mate_provenance"] = list(generator.last_mate_provenance)
+        from .pdb_header import attach_source_deposition_header
+
+        attach_source_deposition_header(symmetry_info, structure, pdb_path=pdb_path)
 
         log.info(f"✅ Generated {len(symmetry_mates)} symmetry mates")
 
@@ -546,6 +549,9 @@ def generate_symmetry_mates_from_mtz(
             structure, contact_distance, max_mates
         )
         symmetry_info["mate_provenance"] = list(generator.last_mate_provenance)
+        from .pdb_header import attach_source_deposition_header
+
+        attach_source_deposition_header(symmetry_info, structure, pdb_path=pdb_path)
 
         log.info(f"✅ Generated {len(symmetry_mates)} symmetry mates using MTZ data")
 

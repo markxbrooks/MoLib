@@ -10,7 +10,24 @@ from typing import Any, Dict, List, Tuple
 import gemmi
 from decologr import Decologr as log
 
+from .pdb_header import (
+    attach_source_deposition_header,
+    extract_pdb_header_record_lines,
+    extract_remark_290_lines,
+)
 from .symmetry import generate_symmetry_mates_from_pdb
+
+# Re-export header helpers for callers that historically imported them here.
+__all__ = [
+    "attach_source_deposition_header",
+    "extract_pdb_header_record_lines",
+    "extract_remark_290_lines",
+    "load_structure_with_symmetry_mates",
+    "create_symmetry_mates_widget_info",
+    "build_symmetry_mates_structure",
+    "export_symmetry_mates_to_pdb",
+    "export_symmetry_mates_to_mmcif",
+]
 
 
 def load_structure_with_symmetry_mates(
@@ -36,9 +53,11 @@ def load_structure_with_symmetry_mates(
     """
     try:
         # Determine if we have a file path or pandas_pdb object
+        source_pdb_path: str | None = None
         if isinstance(pdb_data, str):
             # File path - use existing logic
             log.info(f"Loading structure with symmetry mates from file: {pdb_data}")
+            source_pdb_path = pdb_data
 
             # Generate symmetry mates
             symmetry_mates, symmetry_info = generate_symmetry_mates_from_pdb(
@@ -79,6 +98,10 @@ def load_structure_with_symmetry_mates(
                 # Clean up temporary file
                 if os.path.exists(tmp_path):
                     os.unlink(tmp_path)
+
+        attach_source_deposition_header(
+            symmetry_info, structure, pdb_path=source_pdb_path
+        )
 
         # Prepare all models for visualization
         all_models = []
@@ -305,7 +328,16 @@ def _apply_symmetry_info(
     if space_group:
         structure.spacegroup_hm = str(space_group)
 
-    remarks = ["REMARK  99 ELMO SYMMETRY MATES EXPORT"]
+    remarks: List[str] = []
+    source_header = list(symmetry_info.get("source_header_lines") or [])
+    source_remark_290 = list(symmetry_info.get("source_remark_290") or [])
+    if source_header:
+        remarks.extend(str(line) for line in source_header)
+    if source_remark_290:
+        remarks.append("REMARK  99 SOURCE REMARK 290 (VERBATIM)")
+        remarks.extend(str(line) for line in source_remark_290)
+
+    remarks.append("REMARK  99 ELMO SYMMETRY MATES EXPORT")
     if space_group:
         remarks.append(f"REMARK  99 SPACE GROUP {space_group}")
 
@@ -347,7 +379,9 @@ def build_symmetry_mates_structure(
 
     When *symmetry_info* provides ``unit_cell`` / ``space_group``, those are
     written onto the structure. REMARK 99 lines record logical model names
-    (``original``, ``symmetry_mate_N``, …).
+    (``original``, ``symmetry_mate_N``, …). When ``source_header_lines`` /
+    ``source_remark_290`` are present, those are emitted first as a verbatim
+    source deposition header block.
 
     :param models: ``(logical_name, gemmi.Model)`` pairs
     :param symmetry_info: Optional dict from symmetry generation
