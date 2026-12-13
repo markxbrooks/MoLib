@@ -16,52 +16,6 @@ from decologr import Decologr as log, LogMixin
 
 
 @dataclass
-class CoordinateData:
-    """Structured data extracted from a PDB file."""
-
-    active: bool = False
-    df: Optional[pd.DataFrame] = None
-    cif_blocks: Optional[dict[str, gemmi.cif.Block]] = None
-    coords: Optional[np.ndarray] = None
-    atom_names: Optional[np.ndarray] = None
-    num_atoms: int = 0
-    num_hetatom_atoms: int = 0
-    num_water_atoms: int = 0
-    chain_ids: List[str] = field(default_factory=list)
-    chain_colors: Dict[str, tuple] = field(default_factory=dict)
-    element_symbols: Optional[np.ndarray] = None
-    _kdtree = None
-    _last_distance = None
-
-    def build_kdtree(self, force: bool = False):
-        """
-        build_kdtree
-
-        :param force: bool
-        :return: None
-        """
-        if force or self._kdtree is None:
-            if self.coords is not None:
-                self._kdtree = cKDTree(self.coords)
-
-    def find_closest_atom(self, pos: Tuple[float, float, float]) -> int:
-        """
-        find_closest_atom
-
-        :param pos: Tuple
-        :return: int
-        """
-        if self._kdtree is None:
-            self.build_kdtree()
-        if self._kdtree is None:
-            # still no kDTree
-            return -1
-        distance, index = self._kdtree.query(pos)
-        self._last_distance = distance  # optional: store for later inspection
-        return int(index)
-
-
-@dataclass
 class CoordinateData(LogMixin):
     """Structured data extracted from a PDB file."""
 
@@ -138,7 +92,7 @@ class CoordinateData(LogMixin):
         cdf = self.get_dataframe()
         return cdf is not None and property_name in cdf.columns and 0 <= int(atom_index) < len(cdf)
 
-    def get_property_for_atom_index(self: CoordinateData, atom_index: int, property_name: str):
+    def get_property_for_atom_index(self, atom_index: int, property_name: str):
         cdf = self.get_dataframe()
         if self.dataframe_property_available_for_atom_index(atom_index, property_name):
             value = cdf.iloc[int(atom_index)][property_name]
