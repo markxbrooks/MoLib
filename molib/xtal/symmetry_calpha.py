@@ -8,11 +8,12 @@ generator that folded fractional coords into ``[0, 1)`` and missed adjacent cell
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Sequence, Tuple
 
 import gemmi
 import numpy as np
 from decologr import Decologr as log
+from molib.xtal.symmetry import get_symmetry_info
 
 SYMMETRY_MATES_CONTACT_DISTANCE = 8.0
 
@@ -182,9 +183,8 @@ def generate_closest_calpha_mates_from_pdb(
     :return: ``(traces, symmetry_info)``
     """
     structure = gemmi.read_structure(pdb_path)
-    from molib.xtal.symmetry import SymmetryMatesGenerator
 
-    info = SymmetryMatesGenerator().get_symmetry_info(structure)
+    info = get_symmetry_info(structure)
     traces = generate_closest_calpha_mates(
         structure,
         contact_distance=contact_distance,

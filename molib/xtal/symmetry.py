@@ -4,12 +4,159 @@ Symmetry mates generation for crystallographic structures.
 This module provides functionality to generate contacting symmetry mates
 using gemmi's crystallographic operations.
 """
-
+from gemmi import Fractional, Op, Atom, Position, UnitCell, Model
+from numpy import ndarray, signedinteger, dtype
 from typing import Any, Dict, List, Optional, Tuple
 
 import gemmi
 import numpy as np
 from decologr import Decologr as log
+from molib.xtal.model import _copy_model
+
+
+def get_fract_sym(frac_pos: Fractional, op: Op) -> list[float | int]:
+    frac_sym = op.apply_to_xyz([frac_pos.x, frac_pos.y, frac_pos.z])
+
+    # Ensure fractional coordinates are within 0-1 range (periodic boundary conditions)
+    frac_sym = [coord % 1.0 for coord in frac_sym]
+    return frac_sym
+
+
+def get_pos_from_atom_symop(atom: Atom, cell: UnitCell, op: Op) -> Position:
+    # Apply symmetry operation to atom position
+    # Convert to fractional coordinates, apply operation, convert back
+    frac_pos = cell.fractionalize(atom.pos)
+    frac_sym = get_fract_sym(frac_pos, op)
+
+    # Debug: log the transformation
+    """log.info(
+        f"Atom {atom.name} in {residue.name}: frac_pos={frac_pos.x:.3f},{frac_pos.y:.3f},{frac_pos.z:.3f} -> frac_sym={frac_sym[0]:.3f},{frac_sym[1]:.3f},{frac_sym[2]:.3f}"
+    )"""  # too noisy
+
+    pos = cell.orthogonalize(gemmi.Fractional(*frac_sym))
+    return pos
+
+
+def convert_to_frac(cell: UnitCell, pos1: ndarray[Any, Any]) -> Fractional:
+    return cell.fractionalize(gemmi.Position(pos1[0], pos1[1], pos1[2]))
+
+
+def get_symmetry_info(structure: gemmi.Structure) -> Dict[str, Any]:
+    """
+    Get information about the symmetry of a structure.
+
+    Args:
+        structure: gemmi.Structure object
+
+    Returns:
+        Dictionary containing symmetry information
+    """
+    try:
+        cell = structure.cell
+        space_group = structure.spacegroup_hm
+
+        sg = gemmi.find_spacegroup_by_name(space_group)
+        if not sg:
+            return {"error": f"Could not find space group: {space_group}"}
+
+        sym_ops = sg.operations()
+
+        info = {
+            "space_group": space_group,
+            "space_group_number": getattr(sg, "number", "Unknown"),
+            "symmetry_operations": len(sym_ops),
+            "unit_cell": {
+                "a": cell.a,
+                "b": cell.b,
+                "c": cell.c,
+                "alpha": cell.alpha,
+                "beta": cell.beta,
+                "gamma": cell.gamma,
+            },
+            "volume": cell.volume,
+            "z_value": getattr(sg, "z", "Unknown"),
+            "operations": [],
+        }
+
+        # Add information about each symmetry operation
+        for i, op in enumerate(sym_ops):
+            # Note: We can't access matrix/translation directly in this gemmi version
+            op_info = {
+                "index": i,
+                "is_identity": i == 0,  # First operation is usually identity
+                "description": str(op),
+            }
+            info["operations"].append(op_info)
+
+        return info
+
+    except Exception as e:
+        log.error(f"Error getting symmetry info: {e}")
+        return {"error": str(e)}
+
+
+def calculate_fractional_distance(frac1: Fractional, frac2: Fractional) -> ndarray[Any, dtype[Any]]:
+    return np.array([frac1.x - frac2.x, frac1.y - frac2.y, frac1.z - frac2.z])
+
+
+def get_all_chain_atoms(atoms: list[Any], model: Model):
+    for chain in model:
+        for residue in chain:
+            for atom in residue:
+                atoms.append(atom)
+
+
+def periodic_distance_sq(
+        pos1: np.ndarray, pos2: np.ndarray, cell: gemmi.UnitCell
+) -> signedinteger[Any]:
+    """
+    Calculate squared distance between two positions considering periodic boundary conditions.
+
+    Args:
+        pos1: First position
+        pos2: Second position
+        cell: Unit cell parameters
+
+    Returns:
+        Squared distance in Å²
+    """
+    # Convert to fractional coordinates
+    frac1 = convert_to_frac(cell, pos1)
+    frac2 = convert_to_frac(cell, pos2)
+
+    # Calculate fractional distance
+    frac_diff = calculate_fractional_distance(frac1, frac2)
+
+    # Apply periodic boundary conditions (fractional coordinates are 0-1)
+    frac_diff = frac_diff - np.round(frac_diff)
+
+    # Convert back to orthogonal coordinates
+    diff_orth = cell.orthogonalize(gemmi.Fractional(*frac_diff))
+    diff_array = np.array([diff_orth.x, diff_orth.y, diff_orth.z])
+
+    return np.sum(diff_array**2)
+
+
+def get_sample_of_atoms(atoms: list[Any], max_atoms: int, model: Model, total_atoms: int):
+    """Sample atoms evenly across the model"""
+    step = total_atoms // max_atoms
+    count = 0
+    for chain in model:
+        for residue in chain:
+            for atom in residue:
+                if count % step == 0:
+                    atoms.append(atom)
+                count += 1
+                if len(atoms) >= max_atoms:
+                    break
+            if len(atoms) >= max_atoms:
+                break
+        if len(atoms) >= max_atoms:
+            break
+
+
+def to_np_position(atom1: Atom) -> ndarray[Any, dtype[Any]]:
+    return np.array([atom1.pos.x, atom1.pos.y, atom1.pos.z])
 
 
 class SymmetryMatesGenerator:
@@ -187,53 +334,12 @@ class SymmetryMatesGenerator:
         Returns:
             New model with applied symmetry operation
         """
-        # Create new model for the symmetry mate
-        mate_model = gemmi.Model(mate_id)
-        # Note: Model doesn't have a name attribute in this gemmi version
-
-        # Apply symmetry operation to each chain
-        for chain in model:
-            new_chain = gemmi.Chain(chain.name)
-
-            for residue in chain:
-                new_res = gemmi.Residue()
-                new_res.name = residue.name
-                new_res.seqid = residue.seqid
-                new_res.subchain = residue.subchain
-                new_res.flag = residue.flag
-
-                # Apply symmetry operation to each atom
-                for atom in residue:
-                    new_atom = gemmi.Atom()
-                    new_atom.name = atom.name
-                    new_atom.element = atom.element
-                    new_atom.altloc = atom.altloc
-                    new_atom.charge = atom.charge
-                    new_atom.occ = atom.occ
-                    new_atom.b_iso = atom.b_iso
-                    new_atom.aniso = atom.aniso
-
-                    # Apply symmetry operation to atom position
-                    # Convert to fractional coordinates, apply operation, convert back
-                    frac_pos = cell.fractionalize(atom.pos)
-                    frac_sym = op.apply_to_xyz([frac_pos.x, frac_pos.y, frac_pos.z])
-
-                    # Ensure fractional coordinates are within 0-1 range (periodic boundary conditions)
-                    frac_sym = [coord % 1.0 for coord in frac_sym]
-
-                    # Debug: log the transformation
-                    log.info(
-                        f"Atom {atom.name} in {residue.name}: frac_pos={frac_pos.x:.3f},{frac_pos.y:.3f},{frac_pos.z:.3f} -> frac_sym={frac_sym[0]:.3f},{frac_sym[1]:.3f},{frac_sym[2]:.3f}"
-                    )
-
-                    new_atom.pos = cell.orthogonalize(gemmi.Fractional(*frac_sym))
-
-                    new_res.add_atom(new_atom)
-
-                new_chain.add_residue(new_res)
-            mate_model.add_chain(new_chain)
-
-        return mate_model
+        # Copy every chain once, moving each atom by the symmetry operation.
+        return _copy_model(
+            model,
+            mate_id,
+            lambda atom: get_pos_from_atom_symop(atom, cell, op),
+        )
 
     def _get_model_bounds(self, model: gemmi.Model) -> Tuple[np.ndarray, np.ndarray]:
         """
@@ -323,13 +429,13 @@ class SymmetryMatesGenerator:
         atoms2 = list(self._sample_atoms(model2, max_atoms=100))
 
         for atom1 in atoms1:
-            pos1 = np.array([atom1.pos.x, atom1.pos.y, atom1.pos.z])
+            pos1 = to_np_position(atom1)
 
             for atom2 in atoms2:
-                pos2 = np.array([atom2.pos.x, atom2.pos.y, atom2.pos.z])
+                pos2 = to_np_position(atom2)
 
                 # Calculate distance (considering periodic boundary conditions)
-                distance_sq = self._periodic_distance_sq(pos1, pos2, cell)
+                distance_sq = periodic_distance_sq(pos1, pos2, cell)
 
                 if distance_sq <= contact_distance_sq:
                     return True
@@ -354,111 +460,11 @@ class SymmetryMatesGenerator:
 
         if total_atoms <= max_atoms:
             # Return all atoms if we have fewer than max_atoms
-            for chain in model:
-                for residue in chain:
-                    for atom in residue:
-                        atoms.append(atom)
+            get_all_chain_atoms(atoms, model)
         else:
-            # Sample atoms evenly across the model
-            step = total_atoms // max_atoms
-            count = 0
-            for chain in model:
-                for residue in chain:
-                    for atom in residue:
-                        if count % step == 0:
-                            atoms.append(atom)
-                        count += 1
-                        if len(atoms) >= max_atoms:
-                            break
-                    if len(atoms) >= max_atoms:
-                        break
-                if len(atoms) >= max_atoms:
-                    break
+            get_sample_of_atoms(atoms, max_atoms, model, total_atoms)
 
         return atoms
-
-    def _periodic_distance_sq(
-        self, pos1: np.ndarray, pos2: np.ndarray, cell: gemmi.UnitCell
-    ) -> float:
-        """
-        Calculate squared distance between two positions considering periodic boundary conditions.
-
-        Args:
-            pos1: First position
-            pos2: Second position
-            cell: Unit cell parameters
-
-        Returns:
-            Squared distance in Å²
-        """
-        # Convert to fractional coordinates
-        frac1 = cell.fractionalize(gemmi.Position(pos1[0], pos1[1], pos1[2]))
-        frac2 = cell.fractionalize(gemmi.Position(pos2[0], pos2[1], pos2[2]))
-
-        # Calculate fractional distance
-        frac_diff = np.array([frac1.x - frac2.x, frac1.y - frac2.y, frac1.z - frac2.z])
-
-        # Apply periodic boundary conditions (fractional coordinates are 0-1)
-        frac_diff = frac_diff - np.round(frac_diff)
-
-        # Convert back to orthogonal coordinates
-        diff_orth = cell.orthogonalize(gemmi.Fractional(*frac_diff))
-        diff_array = np.array([diff_orth.x, diff_orth.y, diff_orth.z])
-
-        return np.sum(diff_array**2)
-
-    def get_symmetry_info(self, structure: gemmi.Structure) -> Dict[str, Any]:
-        """
-        Get information about the symmetry of a structure.
-
-        Args:
-            structure: gemmi.Structure object
-
-        Returns:
-            Dictionary containing symmetry information
-        """
-        try:
-            cell = structure.cell
-            space_group = structure.spacegroup_hm
-
-            sg = gemmi.find_spacegroup_by_name(space_group)
-            if not sg:
-                return {"error": f"Could not find space group: {space_group}"}
-
-            sym_ops = sg.operations()
-
-            info = {
-                "space_group": space_group,
-                "space_group_number": getattr(sg, "number", "Unknown"),
-                "symmetry_operations": len(sym_ops),
-                "unit_cell": {
-                    "a": cell.a,
-                    "b": cell.b,
-                    "c": cell.c,
-                    "alpha": cell.alpha,
-                    "beta": cell.beta,
-                    "gamma": cell.gamma,
-                },
-                "volume": cell.volume,
-                "z_value": getattr(sg, "z", "Unknown"),
-                "operations": [],
-            }
-
-            # Add information about each symmetry operation
-            for i, op in enumerate(sym_ops):
-                # Note: We can't access matrix/translation directly in this gemmi version
-                op_info = {
-                    "index": i,
-                    "is_identity": i == 0,  # First operation is usually identity
-                    "description": str(op),
-                }
-                info["operations"].append(op_info)
-
-            return info
-
-        except Exception as e:
-            log.error(f"Error getting symmetry info: {e}")
-            return {"error": str(e)}
 
 
 def generate_symmetry_mates_from_pdb(
@@ -485,7 +491,7 @@ def generate_symmetry_mates_from_pdb(
         generator = SymmetryMatesGenerator()
 
         # Get symmetry information
-        symmetry_info = generator.get_symmetry_info(structure)
+        symmetry_info = get_symmetry_info(structure)
 
         # Generate contacting symmetry mates
         symmetry_mates = generator.generate_contacting_symmetry_mates(
@@ -542,7 +548,7 @@ def generate_symmetry_mates_from_mtz(
         generator = SymmetryMatesGenerator()
 
         # Get symmetry information
-        symmetry_info = generator.get_symmetry_info(structure)
+        symmetry_info = get_symmetry_info(structure)
 
         # Generate contacting symmetry mates
         symmetry_mates = generator.generate_contacting_symmetry_mates(

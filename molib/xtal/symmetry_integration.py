@@ -4,7 +4,7 @@ Integration module for symmetry mates in ElMo.
 This module provides functions to integrate symmetry mates generation
 with the existing ElMo molecular visualization system.
 """
-
+from gemmi import Atom, Position
 from typing import Any, Dict, List, Tuple
 
 import gemmi
@@ -16,10 +16,13 @@ from .pdb_header import (
     extract_remark_290_lines,
 )
 from .symmetry import generate_symmetry_mates_from_pdb
+from .model import _copy_model, atom_pos
+from .position import copy_atom_to_pos
 
 # Re-export header helpers for callers that historically imported them here.
 __all__ = [
     "attach_source_deposition_header",
+    "copy_atom_to_pos",
     "extract_pdb_header_record_lines",
     "extract_remark_290_lines",
     "load_structure_with_symmetry_mates",
@@ -256,33 +259,6 @@ def apply_symmetry_mates_coloring(
         return [(name, model, "default") for name, model in models]
 
 
-def _copy_model(model: gemmi.Model, model_name: str) -> gemmi.Model:
-    """Deep-copy *model* into a new :class:`gemmi.Model` named *model_name*."""
-    new_model = gemmi.Model(model_name)
-    for chain in model:
-        new_chain = gemmi.Chain(chain.name)
-        for residue in chain:
-            new_res = gemmi.Residue()
-            new_res.name = residue.name
-            new_res.seqid = residue.seqid
-            new_res.subchain = residue.subchain
-            new_res.flag = residue.flag
-            for atom in residue:
-                new_atom = gemmi.Atom()
-                new_atom.name = atom.name
-                new_atom.element = atom.element
-                new_atom.altloc = atom.altloc
-                new_atom.charge = atom.charge
-                new_atom.occ = atom.occ
-                new_atom.b_iso = atom.b_iso
-                new_atom.aniso = atom.aniso
-                new_atom.pos = atom.pos
-                new_res.add_atom(new_atom)
-            new_chain.add_residue(new_res)
-        new_model.add_chain(new_chain)
-    return new_model
-
-
 def _format_smtry_remarks(serial: int, matrix: list) -> List[str]:
     """Format fractional 3×4 Seitz rows as PDB REMARK 290 SMTRY lines."""
     lines: List[str] = []
@@ -390,7 +366,7 @@ def build_symmetry_mates_structure(
     structure = gemmi.Structure()
     structure.name = "symmetry_mates"
     for i, (name, model) in enumerate(models, start=1):
-        structure.add_model(_copy_model(model, str(i)))
+        structure.add_model(_copy_model(model, i, atom_pos))
     _apply_symmetry_info(structure, models, symmetry_info)
     return structure
 
