@@ -120,6 +120,7 @@ class Atom3D(Structure3D):
         )
 
         # Atom-specific attributes
+        self.serial = serial
         self.alt_loc = alt_loc
         self.segment_id = segment_id
         self.atom_validated = atom_validated

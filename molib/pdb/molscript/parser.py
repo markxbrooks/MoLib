@@ -256,6 +256,7 @@ class PDBPandaColumns(StrEnum):
     B_FACTOR = "b_factor"
     SEGMENT_ID = "segment_id"
     ELEMENT_SYMBOL = "element_symbol"
+    ATOM_NUMBER = "atom_number"
     INSERTION = "insertion"
     INSERTION_CODE = "insertion_code"
     ICODE = "icode"
@@ -287,6 +288,16 @@ def _insertion_values(df: pd.DataFrame, n_rows: int) -> list[str]:
                     out.append(text)
             return out
     return [""] * n_rows
+
+
+def _atom_serial(value) -> int | None:
+    """Return a PDB serial, or ``None`` when the cell is empty."""
+    try:
+        if value is None or pd.isna(value):
+            return None
+        return int(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def parse_pdb_atoms_to_mol3d(
@@ -329,6 +340,11 @@ def parse_pdb_atoms_to_mol3d(
     charges = (
         df[PDBPandaColumns.CHARGE].to_numpy()
         if PDBPandaColumns.CHARGE in df.columns
+        else None
+    )
+    serials = (
+        df[PDBPandaColumns.ATOM_NUMBER].to_numpy()
+        if PDBPandaColumns.ATOM_NUMBER in df.columns
         else None
     )
 
@@ -390,6 +406,7 @@ def parse_pdb_atoms_to_mol3d(
 
         atom = Atom3D(
             name=atom_name,
+            serial=_atom_serial(serials[i]) if serials is not None else None,
             alt_loc=(alt_locs[i] or "").strip(),
             b_factor=float(b_factors[i]),
             segment_id=segment_ids[i],
