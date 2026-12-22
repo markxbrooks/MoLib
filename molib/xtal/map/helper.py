@@ -858,6 +858,49 @@ def _load_mtz_density_map(
         return None
 
 
+def read_ccp4_map_normalised(map_path: "str | pathlib.Path") -> gemmi.Ccp4Map:
+    """Read a CCP4 map and normalise its grid to the whole unit cell.
+
+    ``gemmi.read_ccp4_map`` returns the grid exactly as the file stores it:
+    ``NC, NR, NS`` voxels in the axis order ``MAPC, MAPR, MAPS`` names. Two
+    things follow, and both corrupt the map silently.
+
+    The stored box is often a sub-region of the cell, so ``grid.shape`` is the
+    extent of that box, not the cell sampling ``MX, MY, MZ`` of header words
+    8-10. Spacing is a lattice edge divided by the sampling, so computing it
+    from the shape stretches each axis by ``M / N``, a different factor per
+    axis. For ``1mru.map`` with ``NC,NR,NS = 28,64,112`` against
+    ``MX,MY,MZ = 64,56,112`` that is 2.286x along a, 0.875x along b and 1.0x
+    along c: the density is spread across the whole cell box.
+
+    The axis order is likewise the file's. ``MAPC,MAPR,MAPS = 2,1,3`` stores
+    the array as Y, X, Z, which gemmi reports as ``AxisOrder.Unknown``, since
+    its enum holds only ``XYZ`` and ``ZYX``. A reader that assumes XYZ
+    transposes nothing and permutes the spacings.
+
+    :func:`gemmi.Ccp4Map.setup` fixes both: it reorders the axes to XYZ and
+    expands the grid to the cell sampling, filling from symmetry. Maps written
+    by :func:`gemmi.transform_f_phi_to_map` are already XYZ over the full cell,
+    so for those it is a no-op.
+
+    :param map_path: Path to a ``.map`` / ``.ccp4`` / ``.omap`` file
+    :return: The map with a grid in XYZ order spanning the unit cell
+    """
+    ccp4_map = gemmi.read_ccp4_map(str(map_path))
+    before = ccp4_map.grid.shape
+    order = ccp4_map.grid.axis_order
+    # 0.0 rather than NaN: anything symmetry cannot reach is carved and
+    # contoured like the rest, and a NaN poisons both.
+    ccp4_map.setup(0.0, gemmi.MapSetup.Full)
+    after = ccp4_map.grid.shape
+    if before != after or order != gemmi.AxisOrder.XYZ:
+        log.info(
+            f"Normalised map grid {before} {order} -> {after} "
+            f"{ccp4_map.grid.axis_order}"
+        )
+    return ccp4_map
+
+
 def _load_ccp4_density_map(
         map_path: pathlib.Path,
         *,
@@ -898,7 +941,7 @@ def _load_ccp4_density_map(
         else:
             log.warning(f"⚠️ Corresponding PDB file not found: {pdb_path}")
 
-        ccp4_map = gemmi.read_ccp4_map(str(map_path))
+        ccp4_map = read_ccp4_map_normalised(map_path)
 
         map_data = _density_map_data_from_ccp4(ccp4_map, str(map_path))
 
