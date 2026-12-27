@@ -206,7 +206,7 @@ def _append_arrow(
 
         p1 = 0.5 * (left_edge + right_edge)
 
-        t = tangent / (np.linalg.norm(tangent) + MoLibConstant.EPSILON_SMALL)
+        t = tangent / (np.linalg.norm(tangent) + MoLibConstant.EPSILON_8)
 
         step = (
             np.linalg.norm(context.coords[-1] - context.coords[-2])

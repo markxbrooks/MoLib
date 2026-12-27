@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from elmo.ui.state.scene.model_instance import identity_matrix_4x4
 from molib.xtal.map.helper import (
     VolumeGeometry,
     _as_4x4_transform,
@@ -50,7 +51,7 @@ def test_identity_transform_copies_into_offset_region() -> None:
 def test_out_of_bounds_transform_writes_nothing() -> None:
     source = np.ones((3, 3, 3), dtype=np.float32)
     target = np.zeros((4, 4, 4), dtype=np.float32)
-    transform = np.eye(4, dtype=np.float64)
+    transform = identity_matrix_4x4()
     transform[:3, 3] = (100.0, 100.0, 100.0)
     apply_symmetry_to_volume(
         source,

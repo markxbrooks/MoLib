@@ -1499,7 +1499,7 @@ def taper_arrowhead(
 
             # Calculate scale factor
             s = np.linalg.norm(d)
-            if s > MoLibConstant.EPSILON:
+            if s > MoLibConstant.EPSILON_6:
                 s = 0.5 * (current_wab / s)
             else:
                 s = 0.0

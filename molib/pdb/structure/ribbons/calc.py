@@ -69,7 +69,7 @@ def _calculate_normal_perpendicular_to_ribbon_plane(
     else:
         # Calculate normal from cross product of direction and binormal
         normal = np.cross(direction, binormal)
-        if np.linalg.norm(normal) < MoLibConstant.EPSILON:
+        if np.linalg.norm(normal) < MoLibConstant.EPSILON_6:
             # Fallback: use cross product of binormal and direction
             normal = np.cross(binormal, direction)
         normal = normalize(normal)

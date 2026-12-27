@@ -206,7 +206,7 @@ def _invert_3x3(matrix: np.ndarray) -> np.ndarray:
         - b * (d * i - f * g)
         + c * (d * h - e * g)
     )
-    if not np.isfinite(det) or abs(det) < MoLibConstant.EPSILON:
+    if not np.isfinite(det) or abs(det) < MoLibConstant.EPSILON_6:
         raise ValueError(f"Matrix is singular (determinant: {det})")
     inv_det = 1.0 / det
     return np.array(

@@ -45,7 +45,7 @@ def generate_arrow_geometry_from_context(
     # Direction vector (arrow direction)
     direction = p2 - p1
     length = np.linalg.norm(direction)
-    if length < MoLibConstant.EPSILON:
+    if length < MoLibConstant.EPSILON_6:
         return as_meshdata(
             positions=vec3_zeroes(),
             colors=vec3_zeroes(),
@@ -69,7 +69,7 @@ def generate_arrow_geometry_from_context(
             # Calculate binormal from direction and a hint vector
             up = to_up_vec3()
             binormal = cross(direction, up)
-            if np.linalg.norm(binormal) < MoLibConstant.EPSILON:
+            if np.linalg.norm(binormal) < MoLibConstant.EPSILON_6:
                 up = np.array([1.0, 0.0, 0.0], dtype=np.float32)
                 binormal = cross(direction, up)
             binormal = normalize(binormal)

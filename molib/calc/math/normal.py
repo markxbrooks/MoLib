@@ -15,6 +15,6 @@ def normalize(v) -> float:
     """normalize"""
     # Helper function to normalize vectors
     norm = np.linalg.norm(v)
-    if norm < MoLibConstant.EPSILON:
+    if norm < MoLibConstant.EPSILON_6:
         return v
     return v / norm

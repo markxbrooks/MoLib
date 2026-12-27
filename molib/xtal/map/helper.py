@@ -19,6 +19,7 @@ from typing import Callable, Any
 import gemmi
 import numpy as np
 from decologr import Decologr as log
+from elmo.ui.state.scene.model_instance import identity_matrix_4x4
 from molib.xtal.ccp4.map.globals import CCP4_HEADER_SIZE
 from molib.xtal.ccp4.map.volume import VolumeStatistics, VolumeData
 from molib.xtal.ccp4.mtz.filespec import MtzFileSpec, MtzDensitySpec
@@ -502,7 +503,7 @@ def _as_4x4_transform(mat: list | np.ndarray) -> np.ndarray:
     if arr.shape == (4, 4):
         return arr
     if arr.shape == (3, 4):
-        out = np.eye(4, dtype=np.float64)
+        out = identity_matrix_4x4()
         out[:3, :] = arr
         return out
     raise ValueError(f"Expected 3x4 or 4x4 transform, got {arr.shape}")
