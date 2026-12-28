@@ -7,8 +7,10 @@ from molib.calc.geometry.angle import (
 from scipy import ndimage
 from scipy.signal import savgol_filter
 
+from picogl.core.coordinate import Coordinate3D
 
-def _as_vec3_f64(v):
+
+def _as_vec3_f64(v: np.ndarray | Coordinate3D):
     """Coerce ndarray, sequence, or x/y/z point-like to shape (3,) float64."""
     if isinstance(v, np.ndarray):
         return np.asarray(v, dtype=np.float64).reshape(
@@ -21,7 +23,7 @@ def _as_vec3_f64(v):
     )
 
 
-def apply_torsion_smoothing(backbone_points, normal_vectors, window=5):
+def apply_torsion_smoothing(backbone_points: np.ndarray, normal_vectors: np.ndarray, window: int = 5):
     """
     Given backbone points and normal vectors, smooth the torsion (dihedral) angles,
     then rotate each normal so its plane follows the smoothed torsion.
@@ -73,7 +75,7 @@ def apply_torsion_smoothing(backbone_points, normal_vectors, window=5):
     return new_normals
 
 
-def apply_face_dihedral_smoothing(face_positions, face_normals, window=5):
+def apply_face_dihedral_smoothing(face_positions: np.ndarray, face_normals: np.ndarray, window=5):
     """
     Smooth the dihedral angles between adjacent faces to reduce abrupt angularity.
 
@@ -183,12 +185,12 @@ def apply_face_dihedral_smoothing(face_positions, face_normals, window=5):
 
 
 def apply_arrow_dihedral_smoothing(
-    arrow_face_center,
-    arrow_face_normal,
-    prev_face_center,
-    prev_face_normal,
-    smoothing_factor=0.7,
-):
+    arrow_face_center: np.ndarray | Coordinate3D,
+    arrow_face_normal: np.ndarray | Coordinate3D,
+    prev_face_center: np.ndarray | Coordinate3D,
+    prev_face_normal: np.ndarray | Coordinate3D,
+    smoothing_factor: float = 0.7,
+) -> np.ndarray:
     """
     Smooth the dihedral angle between an arrow face and the previous face to reduce abrupt transitions.
     The angle change is constrained to a maximum of 10 degrees to prevent direction reversal.
@@ -278,7 +280,7 @@ def apply_arrow_dihedral_smoothing(
     return smoothed_arrow_normal
 
 
-def apply_gaussian_smoothing(vectors, sigma=2.0):
+def apply_gaussian_smoothing(vectors: np.ndarray, sigma=2.0):
     """
     Apply Gaussian smoothing to a set of vectors for ultra-smooth transitions.
 
@@ -305,7 +307,7 @@ def apply_gaussian_smoothing(vectors, sigma=2.0):
     return smoothed_vectors
 
 
-def apply_gaussian_smoothing_positions(points, sigma=1.0):
+def apply_gaussian_smoothing_positions(points: np.ndarray, sigma=1.0):
     """
     Apply Gaussian smoothing along the sequence to position arrays (N, 3).
     Unlike vector smoothing, this does NOT normalize outputs.
@@ -326,7 +328,7 @@ def apply_gaussian_smoothing_positions(points, sigma=1.0):
     return smoothed
 
 
-def apply_savitzky_golay_smoothing(vectors, window_length=15, polyorder=3):
+def apply_savitzky_golay_smoothing(vectors: np.ndarray, window_length: int = 15, polyorder: int = 3):
     """
     Apply Savitzky-Golay smoothing to vectors for preserving features while smoothing.
 
@@ -360,7 +362,7 @@ def apply_savitzky_golay_smoothing(vectors, window_length=15, polyorder=3):
     return smoothed_vectors
 
 
-def apply_adaptive_smoothing(vectors, curvature_threshold=0.1):
+def apply_adaptive_smoothing(vectors: np.ndarray, curvature_threshold: float = 0.1):
     """
     Apply adaptive smoothing based on local curvature - more smoothing in high-curvature regions.
 
@@ -419,7 +421,7 @@ def apply_adaptive_smoothing(vectors, curvature_threshold=0.1):
 
 
 def apply_multi_pass_smoothing(
-    vectors, num_passes=3, methods=["gaussian", "savitzky", "adaptive"]
+    vectors: np.ndarray, num_passes: int = 3, methods: tuple = ("gaussian", "savitzky", "adaptive")
 ):
     """
     Apply multiple passes of different smoothing methods for ultra-smooth results.
