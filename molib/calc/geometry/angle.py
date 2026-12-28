@@ -18,9 +18,13 @@ def angle_between(vector1: np.ndarray, vector2: np.ndarray) -> float:
 def dihedral_angle(p0, p1, p2, p3):
     """
     Calculate the dihedral (torsion) angle between four points.
-    Returns angle in radians.
+    Returns angle in radians, following the IUPAC sign convention.
+
+    The first bond vector points from p1 back to p0, against the chain. Using
+    p1 - p0 here instead returns every torsion exactly 180 degrees out, which
+    reports an alpha-helical backbone as extended.
     """
-    b0 = p1 - p0
+    b0 = p0 - p1
     b1 = p2 - p1
     b2 = p3 - p2
 
