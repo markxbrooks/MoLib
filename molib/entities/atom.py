@@ -409,10 +409,19 @@ class Atom3D(Structure3D):
             }
         return _COLOR_SCHEME_CACHE[scheme]
 
-    def apply_atom_color_scheme(
+    def color_for_scheme(
         self, color_scheme: Union[str, ColorScheme] = ColorScheme.ELEMENT
-    ) -> None:
-        """Apply a colour scheme to this atom - PERFORMANCE OPTIMIZED."""
+    ) -> "np.ndarray":
+        """Colour this atom would take under a scheme, without recolouring it.
+
+        The read-only counterpart to :meth:`apply_atom_color_scheme`, for
+        consumers that colour something else from an atom - a ribbon vertex
+        from its guide residue's Cα, say - and must not disturb the colour the
+        atom representation is drawing.
+
+        :param color_scheme: Scheme to evaluate, by enum member or name
+        :return: RGB in 0-1, shape ``(3,)``, ``float32``
+        """
         scheme = get_color_scheme(color_scheme)
 
         # Use cached color scheme mapping
@@ -424,8 +433,13 @@ class Atom3D(Structure3D):
             lambda atom: np.array((0.8, 0.8, 0.8), dtype=np.float32),
         )
 
-        # Call the function and assign directly to avoid extra array creation
-        self.color = color_func(self)
+        return color_func(self)
+
+    def apply_atom_color_scheme(
+        self, color_scheme: Union[str, ColorScheme] = ColorScheme.ELEMENT
+    ) -> None:
+        """Apply a colour scheme to this atom - PERFORMANCE OPTIMIZED."""
+        self.color = self.color_for_scheme(color_scheme)
 
     @classmethod
     def apply_color_scheme_batch(
