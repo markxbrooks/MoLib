@@ -1,4 +1,9 @@
 import numpy as np
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+from numpy.typing import NDArray
+
 from molib.calc.geometry.angle import (
     dihedral_angle,
     rotate_vector_around_axis,
@@ -7,16 +12,76 @@ from molib.calc.geometry.angle import (
 from scipy import ndimage
 from scipy.signal import savgol_filter
 
+from molib.core.constants import MoLibConstant
+from molib.core.vectorlike import Vector3Like
 from picogl.core.coordinate import Coordinate3D
 
 
-def _as_vec3_f64(v: np.ndarray | Coordinate3D):
-    """Coerce ndarray, sequence, or x/y/z point-like to shape (3,) float64."""
+@dataclass(slots=True)
+class ArrowFace:
+    """Geometric representation of an arrow face."""
+
+    center: NDArray[np.float64]  # Shape (3,)
+    normal: NDArray[np.float64]  # Shape (3,)
+
+    @classmethod
+    def from_coords(
+        cls,
+        center: Coordinate3D,
+        normal: Coordinate3D,
+    ) -> "ArrowFace":
+        """Build a face from anything vector-like, taking a copy of each.
+
+        The copy matters: :func:`_as_vec3_f64` reshapes rather than copies an
+        array that is already ``float64`` of shape ``(3,)``, and a reshape is
+        a view. Without this the face would share memory with whatever the
+        caller still holds, and change under it - which an identity check
+        would not reveal, the view being a separate object over one buffer.
+
+        :param center: Centre of the face, as a point or a vector of three
+        :param normal: Normal of the face, as a point or a vector of three
+        :return: A face owning its own arrays
+        """
+        return cls(
+            center=_as_vec3_f64(center).copy(),
+            normal=_as_vec3_f64(normal).copy(),
+        )
+
+    def with_normal(self, normal: np.ndarray) -> "ArrowFace":
+        """Copy this face, carrying a different normal.
+
+        What a smoothing step returns: the turned normal on the face it came
+        from, leaving the original to be compared against.
+
+        :param normal: Replacement normal, as a point or a vector of three
+        :return: A new face with this one's centre and the given normal
+        """
+        return ArrowFace(
+            center=self.center.copy(),
+            normal=_as_vec3_f64(normal).copy(),
+        )
+
+
+def _as_vec3_f64(
+    v: np.ndarray | Vector3Like | Sequence[float],
+) -> NDArray[np.float64]:
+    """Coerce an array, a sequence, or an x/y/z point to shape ``(3,)`` float64.
+
+    The middle branch tests :class:`~molib.core.vectorlike.Vector3Like`, not one
+    concrete class: the callers between them pass ``Point3D``, ``Vector3``,
+    ``Coordinate3D`` and ElMo's ``Vec3View``, which share no base but all carry
+    the three components. Naming one of them here would send the other three to
+    the array branch, where ``float()`` has nothing to work with and raises.
+
+    :param v: An array of three, a sequence of three, or a point with
+        ``x``/``y``/``z``
+    :return: A fresh or reshaped array of shape ``(3,)`` and dtype float64
+    """
     if isinstance(v, np.ndarray):
         return np.asarray(v, dtype=np.float64).reshape(
             3,
         )
-    if hasattr(v, "x") and hasattr(v, "y") and hasattr(v, "z"):
+    if isinstance(v, Vector3Like):
         return np.array([float(v.x), float(v.y), float(v.z)], dtype=np.float64)
     return np.asarray(v, dtype=np.float64).reshape(
         3,
@@ -61,7 +126,7 @@ def apply_torsion_smoothing(backbone_points: np.ndarray, normal_vectors: np.ndar
     for i in range(1, n - 2):
         axis = backbone_points[i + 1] - backbone_points[i]
         axis_norm = np.linalg.norm(axis)
-        if axis_norm < 1e-8:
+        if axis_norm < MoLibConstant.EPSILON_8:
             continue
         axis = axis / axis_norm
         # Rotate the normal at i+1 by the difference between smoothed and raw torsion
@@ -75,188 +140,82 @@ def apply_torsion_smoothing(backbone_points: np.ndarray, normal_vectors: np.ndar
     return new_normals
 
 
-def apply_face_dihedral_smoothing(face_positions: np.ndarray, face_normals: np.ndarray, window=5):
-    """
-    Smooth the dihedral angles between adjacent faces to reduce abrupt angularity.
+#: Most one call to :func:`apply_arrow_dihedral_smoothing` will turn a normal,
+#: in radians. A join sharper than this is eased over several segments.
+MAX_ARROW_SMOOTHING_STEP = np.radians(10.0)
 
-    The dihedral angle between two adjacent faces is the angle between their planes
-    when viewed from the side. This controls how much the faces "bend" or "twist"
-    relative to each other.
-
-    Args:
-        face_positions: Array of face center positions (N, 3)
-        face_normals: Array of face normal vectors (N, 3)
-        window: Window size for dihedral angle smoothing (default 5)
-
-    Returns:
-        smoothed_face_normals: Array of smoothed face normal vectors (N, 3)
-    """
-    n = len(face_positions)
-    if n < 3:
-        return face_normals.copy()
-
-    # Calculate dihedral angles between adjacent faces
-    dihedral_angles = []
-    for i in range(n - 1):
-        # Get the two adjacent faces
-        face1_center = face_positions[i]
-        face2_center = face_positions[i + 1]
-        face1_normal = face_normals[i]
-        face2_normal = face_normals[i + 1]
-
-        # Calculate the dihedral angle between the two face planes
-        # This is the angle between the normals projected onto the plane perpendicular
-        # to the line connecting the face centers
-        face_connection = face2_center - face1_center
-        face_connection_norm = np.linalg.norm(face_connection)
-
-        if face_connection_norm < 1e-8:
-            dihedral_angles.append(0.0)
-            continue
-
-        face_connection = face_connection / face_connection_norm
-
-        # Project normals onto plane perpendicular to face connection
-        n1_proj = face1_normal - np.dot(face1_normal, face_connection) * face_connection
-        n2_proj = face2_normal - np.dot(face2_normal, face_connection) * face_connection
-
-        n1_norm = np.linalg.norm(n1_proj)
-        n2_norm = np.linalg.norm(n2_proj)
-
-        if n1_norm < 1e-8 or n2_norm < 1e-8:
-            dihedral_angles.append(0.0)
-            continue
-
-        n1_proj = n1_proj / n1_norm
-        n2_proj = n2_proj / n2_norm
-
-        # Calculate dihedral angle
-        cos_angle = np.dot(n1_proj, n2_proj)
-        cos_angle = np.clip(cos_angle, -1.0, 1.0)
-        angle = np.arccos(cos_angle)
-
-        # Determine sign using cross product
-        cross_product = np.cross(n1_proj, n2_proj)
-        sign = np.sign(np.dot(cross_product, face_connection))
-        dihedral_angles.append(sign * angle)
-
-    dihedral_angles = np.array(dihedral_angles)
-
-    # Smooth the dihedral angles
-    smoothed_angles = smooth_torsion_angles(dihedral_angles, window=window)
-
-    # Filter out NaN values from smoothed angles
-    smoothed_angles = np.nan_to_num(smoothed_angles, nan=0.0)
-
-    # Apply the smoothed dihedral angles to adjust face normals
-    smoothed_normals = face_normals.copy()
-
-    for i in range(1, n - 1):
-        # Calculate the rotation axis (perpendicular to both face connection and current normal)
-        face_connection = face_positions[i + 1] - face_positions[i - 1]
-        face_connection_norm = np.linalg.norm(face_connection)
-
-        if face_connection_norm < 1e-8:
-            continue
-
-        face_connection = face_connection / face_connection_norm
-
-        # Get the rotation axis
-        rotation_axis = np.cross(face_connection, face_normals[i])
-        rotation_axis_norm = np.linalg.norm(rotation_axis)
-
-        if rotation_axis_norm < 1e-8:
-            continue
-
-        rotation_axis = rotation_axis / rotation_axis_norm
-
-        # Calculate the angle difference to apply
-        if i - 1 < len(smoothed_angles):
-            raw_angle = dihedral_angles[i - 1]
-            smooth_angle = smoothed_angles[i - 1]
-            delta_angle = smooth_angle - raw_angle
-
-            # Apply rotation to the normal
-            smoothed_normals[i] = rotate_vector_around_axis(
-                face_normals[i], rotation_axis, delta_angle
-            )
-
-    return smoothed_normals
+#: Below this separation, in radians, two normals count as aligned and are
+#: left alone. It has to clear the noise floor of ``arccos`` near 1, where a
+#: dot product one rounding error short of unity reports about 2e-8 radians
+#: rather than zero; a tighter bound would let a settled normal keep drifting.
+#: At 1e-6 radians this is 6e-5 degrees, far under a pixel of shading.
+ALIGNED_TOLERANCE = MoLibConstant.EPSILON_6
 
 
 def apply_arrow_dihedral_smoothing(
-    arrow_face_center: np.ndarray | Coordinate3D,
-    arrow_face_normal: np.ndarray | Coordinate3D,
-    prev_face_center: np.ndarray | Coordinate3D,
-    prev_face_normal: np.ndarray | Coordinate3D,
+    arrow_face: ArrowFace,
+    previous_face: ArrowFace,
     smoothing_factor: float = 0.7,
 ) -> np.ndarray:
+    """Turn an arrow face normal towards the previous face's, easing the join.
+
+    The result never sits further from *previous_face*'s normal than the input
+    did: the angle between two normals is unsigned, and the rotation axis
+    carries the direction. Reading a sign off the vector between the face
+    centres, as this once did, turned the normal away from its neighbour
+    whenever the strand happened to run the other way - widening the join it
+    exists to close.
+
+    One call turns by at most :data:`MAX_ARROW_SMOOTHING_STEP`, so a sharp
+    join is eased over consecutive segments rather than snapped straight.
+
+    Both faces are taken as given: :meth:`ArrowFace.from_coords` is where
+    anything vector-like becomes one float64 vector of three, and the normals
+    are assumed unit length.
+
+    :param arrow_face: The arrow face, whose normal is turned
+    :param previous_face: The face before it, which the normal turns towards
+    :param smoothing_factor: How far to turn, 0.0 for none and 1.0 to align
+        as far as the per-call cap allows
+    :return: The turned normal, shape ``(3,)``
     """
-    Smooth the dihedral angle between an arrow face and the previous face to reduce abrupt transitions.
-    The angle change is constrained to a maximum of 10 degrees to prevent direction reversal.
+    arrow_face_normal = arrow_face.normal
+    prev_face_normal = previous_face.normal
 
-    Args:
-        arrow_face_center: Center position of the arrow face (3D array)
-        arrow_face_normal: Normal vector of the arrow face (3D array)
-        prev_face_center: Center position of the previous face (3D array)
-        prev_face_normal: Normal vector of the previous face (3D array)
-        smoothing_factor: How much to smooth the dihedral angle (0.0 = no change, 1.0 = fully aligned)
-
-    Returns:
-        smoothed_arrow_normal: Smoothed normal vector for the arrow face (max 10° change from original)
-    """
-    arrow_face_center = _as_vec3_f64(arrow_face_center)
-    arrow_face_normal = _as_vec3_f64(arrow_face_normal)
-    prev_face_center = _as_vec3_f64(prev_face_center)
-    prev_face_normal = _as_vec3_f64(prev_face_normal)
-
-    # Calculate the connection vector between faces
-    face_connection = arrow_face_center - prev_face_center
-    face_connection_norm = np.linalg.norm(face_connection)
-
-    if face_connection_norm < 1e-8:
+    # Coincident face centres mean degenerate geometry, with no transition
+    # to smooth.
+    if np.linalg.norm(arrow_face.center - previous_face.center) < MoLibConstant.EPSILON_8:
         return arrow_face_normal
 
-    face_connection = face_connection / face_connection_norm
-
-    # Calculate the angle between the normals directly
-    # This is more robust than projecting onto a plane
+    # The angle between two normals is unsigned, and the direction to turn is
+    # carried by the rotation axis below: rotating the arrow normal about
+    # ``cross(arrow, prev)`` by a positive angle turns it towards the previous
+    # normal, along the shorter arc.
     cos_angle = np.dot(prev_face_normal, arrow_face_normal)
     cos_angle = np.clip(cos_angle, -1.0, 1.0)
     dihedral_angle = np.arccos(cos_angle)
 
-    # Determine sign using cross product
-    cross_product = np.cross(prev_face_normal, arrow_face_normal)
-    dot_product = np.dot(cross_product, face_connection)
-
-    # Handle numerical precision issues
-    if abs(dot_product) < 1e-8:
-        # If cross product is nearly zero, check if normals are similar
-        if np.dot(prev_face_normal, arrow_face_normal) > 0:
-            sign = 1.0
-        else:
-            sign = -1.0
-    else:
-        sign = np.sign(dot_product)
-
-    dihedral_angle = sign * dihedral_angle
+    # Already aligned: there is nothing to turn, and the cross product below
+    # would vanish and hand the rotation an arbitrary axis. Turning by a
+    # rounding error about an arbitrary axis is how a settled normal drifts.
+    if dihedral_angle < ALIGNED_TOLERANCE:
+        return arrow_face_normal
 
     # Apply smoothing to the dihedral angle
     # When smoothing_factor = 0.0: no change (smoothed_angle = 0)
     # When smoothing_factor = 1.0: full alignment (smoothed_angle = dihedral_angle)
     smoothed_angle = dihedral_angle * smoothing_factor
 
-    # Constrain the angle change to maximum 10 degrees to prevent direction reversal
-    max_angle_change = np.radians(10.0)  # 10 degrees in radians
-    if abs(smoothed_angle) > max_angle_change:
-        smoothed_angle = np.sign(smoothed_angle) * max_angle_change
+    # Cap one step at 10 degrees, so a sharp join is eased over several
+    # segments rather than snapped straight in one.
+    smoothed_angle = min(smoothed_angle, MAX_ARROW_SMOOTHING_STEP)
 
     # Calculate the rotation axis as the cross product of the two normals
     # This gives us the axis perpendicular to both normals
     rotation_axis = np.cross(arrow_face_normal, prev_face_normal)
     rotation_axis_norm = np.linalg.norm(rotation_axis)
 
-    if rotation_axis_norm < 1e-8:
+    if rotation_axis_norm < MoLibConstant.EPSILON_8:
         # If normals are parallel, use a perpendicular vector
         # Find any vector perpendicular to the arrow normal
         if abs(arrow_face_normal[0]) < 0.9:
@@ -265,7 +224,7 @@ def apply_arrow_dihedral_smoothing(
             rotation_axis = np.cross(arrow_face_normal, np.array([0.0, 1.0, 0.0]))
         rotation_axis_norm = np.linalg.norm(rotation_axis)
 
-        if rotation_axis_norm < 1e-8:
+        if rotation_axis_norm < MoLibConstant.EPSILON_8:
             return arrow_face_normal
 
     rotation_axis = rotation_axis / rotation_axis_norm
@@ -301,7 +260,7 @@ def apply_gaussian_smoothing(vectors: np.ndarray, sigma=2.0):
 
     # Normalize the smoothed vectors
     norms = np.linalg.norm(smoothed_vectors, axis=1, keepdims=True)
-    norms[norms < 1e-8] = 1.0  # Avoid division by zero
+    norms[norms < MoLibConstant.EPSILON_8] = 1.0  # Avoid division by zero
     smoothed_vectors = smoothed_vectors / norms
 
     return smoothed_vectors
@@ -356,7 +315,7 @@ def apply_savitzky_golay_smoothing(vectors: np.ndarray, window_length: int = 15,
 
     # Normalize the smoothed vectors
     norms = np.linalg.norm(smoothed_vectors, axis=1, keepdims=True)
-    norms[norms < 1e-8] = 1.0  # Avoid division by zero
+    norms[norms < MoLibConstant.EPSILON_8] = 1.0  # Avoid division by zero
     smoothed_vectors = smoothed_vectors / norms
 
     return smoothed_vectors
@@ -386,7 +345,7 @@ def apply_adaptive_smoothing(vectors: np.ndarray, curvature_threshold: float = 0
         v1_norm = np.linalg.norm(v1)
         v2_norm = np.linalg.norm(v2)
 
-        if v1_norm > 1e-8 and v2_norm > 1e-8:
+        if v1_norm > MoLibConstant.EPSILON_8 and v2_norm > MoLibConstant.EPSILON_8:
             cos_angle = np.dot(v1, v2) / (v1_norm * v2_norm)
             cos_angle = np.clip(cos_angle, -1.0, 1.0)
             curvature = 1.0 - cos_angle  # Higher values = more curved
@@ -414,7 +373,7 @@ def apply_adaptive_smoothing(vectors: np.ndarray, curvature_threshold: float = 0
 
             # Normalize
             norm = np.linalg.norm(smoothed_vectors[i])
-            if norm > 1e-8:
+            if norm > MoLibConstant.EPSILON_8:
                 smoothed_vectors[i] /= norm
 
     return smoothed_vectors
